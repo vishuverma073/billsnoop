@@ -21,6 +21,11 @@ public class BillParsingException extends Exception {
         return filePath;
     }
 
+    /** The reason alone, without the server-side file path; safe to show to API clients. */
+    public String getUserMessage() {
+        return super.getMessage();
+    }
+
     @Override
     public String getMessage() {
         return super.getMessage() + " [File: " + filePath + "]";

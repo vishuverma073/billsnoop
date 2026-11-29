@@ -1,499 +1,521 @@
 package com.billsnoop.service;
 
-import com.billsnoop.ml.AnomalyDetector;
 import com.billsnoop.ml.AnomalyReport;
 import com.billsnoop.ml.ConsumptionDataPoint;
-import com.billsnoop.ml.ConsumptionForecaster;
-import com.billsnoop.model.AuditDiscrepancy;
+import com.billsnoop.ml.ConsumptionForecaster.ForecastResult;
+import com.billsnoop.model.AuditedBill;
+import com.billsnoop.model.BillParsingException;
+import com.billsnoop.model.ChargeBreakdown;
+import com.billsnoop.model.User;
 import com.billsnoop.model.UtilityBill;
-import com.billsnoop.parser.PdfBillParser;
+import com.billsnoop.service.BillAuditService.Insights;
 import com.billsnoop.util.DatabaseManager;
 import com.billsnoop.util.DisputeReportExporter;
-import com.billsnoop.util.SampleBillPdfGenerator;
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonSyntaxException;
 import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.*;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.Executors;
 
 /**
- * Built-in Lightweight HTTP Web Server connecting Java Backend engines to HTML/CSS/JS Frontend.
- * Runs on http://localhost:8080 with zero external framework dependencies.
+ * Embedded HTTP server (JDK com.sun.net.httpserver) serving the static frontend and the JSON API.
+ *
+ * Signed-in users work on their own bills. Signed-out visitors get a read-only view of the
+ * demo account and can audit a PDF without it being stored.
  */
 public class WebServer {
     private static final Logger logger = LoggerFactory.getLogger(WebServer.class);
-    private static final int PORT = 8080;
+    private static final int MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+    private static final int MAX_JSON_BYTES = 64 * 1024;
+    private static final DateTimeFormatter MONTH_LABEL = DateTimeFormatter.ofPattern("MMM yyyy", Locale.ENGLISH);
+
+    private final int port;
+    private final File sampleDir;
+    private final Gson gson = new Gson();
+    private final AuthService auth = new AuthService();
+    private final BillAuditService audits = new BillAuditService();
+
     private HttpServer server;
+    private User demoUser;
+    private File sampleBill;
 
-    public void start() throws IOException {
-        // Initialize SQLite Database and Sample PDFs
-        DatabaseManager.initialize();
-        File sampleDir = new File("sample_bills");
-        SampleBillPdfGenerator.generateSampleBills(sampleDir);
+    public WebServer(int port, File sampleDir) {
+        this.port = port;
+        this.sampleDir = sampleDir;
+    }
 
-        File uploadDir = new File("uploaded_bills");
-        if (!uploadDir.exists()) {
-            uploadDir.mkdirs();
+    /** A handler that may fail; failures are turned into JSON error responses by {@link #route}. */
+    private interface Handler {
+        void handle(HttpExchange exchange) throws Exception;
+    }
+
+    /** An error with an HTTP status and a message that is safe to show to the client. */
+    private static class ApiException extends Exception {
+        final int status;
+
+        ApiException(int status, String message) {
+            super(message);
+            this.status = status;
         }
+    }
 
-        server = HttpServer.create(new InetSocketAddress(PORT), 0);
+    public void start() throws Exception {
+        DatabaseManager.initialize();
+        YearMonth latestSampleMonth = YearMonth.now().minusMonths(1);
+        demoUser = DemoDataSeeder.seed(sampleDir, latestSampleMonth, audits);
+        sampleBill = DemoDataSeeder.overchargedSample(sampleDir, latestSampleMonth);
 
-        // Static File Handlers (HTML, CSS, JS)
-        server.createContext("/", new StaticFileHandler());
-
-        // REST API Endpoints
-        server.createContext("/api/dashboard", new DashboardApiHandler());
-        server.createContext("/api/audit-sample", new AuditSampleApiHandler());
-        server.createContext("/api/upload-audit", new UploadAuditApiHandler());
-        server.createContext("/api/ml-diagnostics", new MlDiagnosticsApiHandler());
-        server.createContext("/api/dispute-pdf", new DisputePdfApiHandler());
-        server.createContext("/api/auth/register", new RegisterApiHandler());
-        server.createContext("/api/auth/login", new LoginApiHandler());
-
-        server.setExecutor(null);
+        server = HttpServer.create(new InetSocketAddress(port), 0);
+        server.createContext("/", this::serveStatic);
+        route("/api/dashboard", "GET", this::dashboard);
+        route("/api/ml-diagnostics", "GET", this::mlDiagnostics);
+        route("/api/upload-audit", "POST", this::uploadAudit);
+        route("/api/audit-sample", "POST", this::auditSample);
+        route("/api/dispute-pdf", "GET", this::disputePdf);
+        route("/api/bills", "DELETE", this::deleteBill);
+        route("/api/auth/register", "POST", this::register);
+        route("/api/auth/login", "POST", this::login);
+        route("/api/auth/logout", "POST", this::logout);
+        route("/api/auth/me", "GET", this::me);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         server.start();
-
-        logger.info("=========================================================");
-        logger.info("   BillSnoop Web Application is LIVE!                    ");
-        logger.info("   Open in Browser: http://localhost:{}", PORT);
-        logger.info("=========================================================");
+        logger.info("BillSnoop is running at http://localhost:{}", getPort());
     }
 
     public void stop() {
         if (server != null) {
             server.stop(0);
-            logger.info("BillSnoop Web Server stopped.");
+            server = null;
         }
     }
 
-    /**
-     * Handler to serve index.html, style.css, and app.js from classpath
-     */
-    static class StaticFileHandler implements HttpHandler {
-        @Override
-        public void handle(HttpExchange exchange) throws IOException {
+    /** The port actually bound (useful when the server was started on port 0). */
+    public int getPort() {
+        return server != null ? server.getAddress().getPort() : port;
+    }
+
+    private void route(String path, String method, Handler handler) {
+        server.createContext(path, exchange -> {
+            try {
+                if (!path.equals(exchange.getRequestURI().getPath())) {
+                    throw new ApiException(404, "Not found");
+                }
+                if (!method.equalsIgnoreCase(exchange.getRequestMethod())) {
+                    throw new ApiException(405, "Only " + method + " is accepted on " + path);
+                }
+                handler.handle(exchange);
+            } catch (ApiException e) {
+                sendError(exchange, e.status, e.getMessage());
+            } catch (BillParsingException e) {
+                sendError(exchange, 422, e.getUserMessage() + ".");
+            } catch (Exception e) {
+                logger.error("Unhandled error on {} {}", exchange.getRequestMethod(), path, e);
+                sendError(exchange, 500, "Internal server error.");
+            } finally {
+                exchange.close();
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ static files
+
+    private void serveStatic(HttpExchange exchange) throws IOException {
+        try (exchange) {
             String path = exchange.getRequestURI().getPath();
             if (path.equals("/")) {
                 path = "/index.html";
             }
-
-            InputStream is = getClass().getResourceAsStream("/public" + path);
-            if (is == null) {
-                String response = "404 Not Found";
-                exchange.sendResponseHeaders(404, response.length());
-                try (OutputStream os = exchange.getResponseBody()) {
-                    os.write(response.getBytes());
-                }
+            InputStream is = path.contains("..") ? null : WebServer.class.getResourceAsStream("/public" + path);
+            if (is == null || !"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendBytes(exchange, 404, "text/plain; charset=UTF-8", "404 Not Found".getBytes(StandardCharsets.UTF_8));
                 return;
             }
-
             String contentType = "text/html; charset=UTF-8";
             if (path.endsWith(".js")) contentType = "application/javascript; charset=UTF-8";
             else if (path.endsWith(".css")) contentType = "text/css; charset=UTF-8";
+            else if (path.endsWith(".svg")) contentType = "image/svg+xml";
 
-            exchange.getResponseHeaders().set("Content-Type", contentType);
-            exchange.getResponseHeaders().set("Cache-Control", "no-cache, no-store, must-revalidate");
-            exchange.getResponseHeaders().set("Pragma", "no-cache");
-            exchange.getResponseHeaders().set("Expires", "0");
-            byte[] bytes = is.readAllBytes();
-            exchange.sendResponseHeaders(200, bytes.length);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(bytes);
+            exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+            try (is) {
+                sendBytes(exchange, 200, contentType, is.readAllBytes());
             }
         }
     }
 
-    /**
-     * REST Handler for /api/dashboard
-     */
-    static class DashboardApiHandler implements HttpHandler {
-        @Override
-        public void handle(HttpExchange exchange) throws IOException {
-            String json = """
-            {
-                "totalBills": 6,
-                "totalOvercharge": 1180.00,
-                "latestUnits": 412.0,
-                "forecastCost": 3480.00,
-                "chartLabels": ["Apr 2026", "May 2026", "Jun 2026", "Jul 2026", "Aug 2026", "Sep 2026", "Oct 2026 (AI)"],
-                "chartValues": [280, 295, 320, 340, 330, 412, 395],
-                "records": [
-                    {"month": "Apr 2026", "account": "MP-8839210-A", "utility": "ELECTRICITY", "units": 280.0, "billed": 2380.00, "legal": 2380.00, "delta": 0.00, "verdict": "Exact Match"},
-                    {"month": "May 2026", "account": "MP-8839210-A", "utility": "ELECTRICITY", "units": 295.0, "billed": 2507.50, "legal": 2507.50, "delta": 0.00, "verdict": "Exact Match"},
-                    {"month": "Jun 2026", "account": "MP-8839210-A", "utility": "ELECTRICITY", "units": 320.0, "billed": 2720.00, "legal": 2720.00, "delta": 0.00, "verdict": "Exact Match"},
-                    {"month": "Jul 2026", "account": "MP-8839210-A", "utility": "ELECTRICITY", "units": 340.0, "billed": 2890.00, "legal": 2890.00, "delta": 0.00, "verdict": "Exact Match"},
-                    {"month": "Aug 2026", "account": "MP-8839210-A", "utility": "ELECTRICITY", "units": 330.0, "billed": 2805.00, "legal": 2805.00, "delta": 0.00, "verdict": "Exact Match"},
-                    {"month": "Sep 2026", "account": "MP-8839210-A", "utility": "ELECTRICITY", "units": 412.0, "billed": 4680.00, "legal": 3500.00, "delta": 1180.00, "verdict": "CRITICAL (Overcharge detected)"}
-                ]
+    // ------------------------------------------------------------------ bills
+
+    private void dashboard(HttpExchange exchange) throws Exception {
+        Optional<User> signedIn = currentUser(exchange);
+        User user = signedIn.orElse(demoUser);
+        List<AuditedBill> ledger = audits.ledger(user.id());
+        Insights insights = audits.insights(user.id());
+
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("guest", signedIn.isEmpty());
+        json.put("userName", user.name());
+        json.put("totalBills", ledger.size());
+        json.put("totalOvercharge", round2(ledger.stream().mapToDouble(a -> a.discrepancy().getOverchargeAmount()).sum()));
+        json.put("overchargedBills", ledger.stream().filter(a -> a.discrepancy().hasOvercharge()).count());
+
+        if (!ledger.isEmpty()) {
+            UtilityBill latest = ledger.get(ledger.size() - 1).bill();
+            json.put("latestUnits", latest.getUnitsConsumed());
+            json.put("latestUnit", latest.getUnitLabel());
+            json.put("latestMonth", monthLabel(latest.getBillingMonth()));
+        }
+        if (insights.anomaly() != null) {
+            json.put("surgePercent", insights.anomaly().getPercentageSurge());
+            json.put("anomalous", insights.anomaly().isAnomalous());
+        }
+        if (insights.forecast() != null) {
+            json.put("forecast", forecastJson(insights));
+        }
+        json.put("chart", chartJson(insights));
+
+        List<Map<String, Object>> records = new ArrayList<>();
+        for (AuditedBill audited : ledger) {
+            records.add(recordJson(audited));
+        }
+        json.put("records", records);
+        sendJson(exchange, 200, json);
+    }
+
+    private void mlDiagnostics(HttpExchange exchange) throws Exception {
+        User user = currentUser(exchange).orElse(demoUser);
+        Insights insights = audits.insights(user.id());
+        AnomalyReport anomaly = insights.anomaly();
+
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("billCount", insights.series().size());
+        json.put("unit", insights.unitLabel());
+        if (anomaly == null) {
+            json.put("ready", false);
+            json.put("message", "Anomaly detection needs at least 4 bills of the same utility (3 for the baseline plus the latest). "
+                    + "You have " + insights.series().size() + ".");
+        } else {
+            json.put("ready", true);
+            json.put("severity", anomaly.getSeverity());
+            json.put("anomalous", anomaly.isAnomalous());
+            json.put("percentageSurge", anomaly.getPercentageSurge());
+            json.put("zScore", anomaly.getZScore());
+            json.put("meanUnits", anomaly.getMeanHistoricalUnits());
+            json.put("currentUnits", anomaly.getCurrentUnits());
+            json.put("suggestions", anomaly.getDiagnosticSuggestions());
+        }
+        if (insights.forecast() != null) {
+            json.put("forecast", forecastJson(insights));
+        }
+        sendJson(exchange, 200, json);
+    }
+
+    private void uploadAudit(HttpExchange exchange) throws Exception {
+        byte[] body = readBody(exchange, MAX_UPLOAD_BYTES, "The PDF is larger than 10 MB.");
+        // Accept a raw PDF body or a multipart form: either way the document is the bytes
+        // from the %PDF header to the last %%EOF marker.
+        int start = indexOf(body, "%PDF".getBytes(StandardCharsets.US_ASCII), 0, false);
+        int end = indexOf(body, "%%EOF".getBytes(StandardCharsets.US_ASCII), 0, true);
+        if (start < 0 || end < start) {
+            throw new ApiException(400, "The uploaded file is not a PDF.");
+        }
+
+        Path temp = Files.createTempFile("billsnoop-upload-", ".pdf");
+        try {
+            try (OutputStream out = Files.newOutputStream(temp)) {
+                out.write(body, start, end + 5 - start);
             }
-            """;
-            sendJsonResponse(exchange, json);
+            respondWithAudit(exchange, temp.toFile());
+        } finally {
+            Files.deleteIfExists(temp);
         }
     }
 
-    /**
-     * REST Handler for /api/audit-sample (Apache PDFBox)
-     */
-    static class AuditSampleApiHandler implements HttpHandler {
-        @Override
-        public void handle(HttpExchange exchange) throws IOException {
-            try {
-                File pdf = new File("sample_bills/Sample_Electricity_Bill_Overcharged.pdf");
-                PdfBillParser parser = new PdfBillParser();
-                UtilityBill bill = parser.parse(pdf, 1, 1);
-                TariffReconciliationService service = new TariffReconciliationService();
-                AuditDiscrepancy disc = service.auditBill(bill);
+    private void auditSample(HttpExchange exchange) throws Exception {
+        respondWithAudit(exchange, sampleBill);
+    }
 
-                String json = String.format("""
-                {
-                    "month": "%s",
-                    "account": "%s",
-                    "utility": "%s",
-                    "units": %.1f,
-                    "billed": %.2f,
-                    "legal": %.2f,
-                    "delta": %.2f,
-                    "verdict": "%s",
-                    "reason": "%s"
-                }
-                """, bill.getBillingMonth(), bill.getAccountNumber(), bill.getUtilityType(),
-                        bill.getUnitsConsumed(), bill.getBilledAmount(),
-                        disc.getExpectedAmount(), disc.getOverchargeAmount(), disc.getSeverity(),
-                        disc.getDiscrepancyReason().replace("\"", "\\\""));
+    /** Audits a PDF, saving it when the caller is signed in, and returns the result with its breakdown. */
+    private void respondWithAudit(HttpExchange exchange, File pdf) throws Exception {
+        Optional<User> user = currentUser(exchange);
+        AuditedBill audited = audits.auditPdf(pdf, user.map(User::id).orElse(null));
 
-                sendJsonResponse(exchange, json);
-            } catch (Exception e) {
-                sendErrorResponse(exchange, e.getMessage());
+        Map<String, Object> json = recordJson(audited);
+        json.put("saved", user.isPresent());
+        List<Map<String, Object>> lines = new ArrayList<>();
+        for (ChargeBreakdown.ChargeLine line : audits.breakdown(audited.bill()).lines()) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("label", line.label());
+            entry.put("detail", line.detail());
+            entry.put("amount", line.amount());
+            lines.add(entry);
+        }
+        json.put("breakdown", lines);
+        sendJson(exchange, 200, json);
+    }
+
+    private void disputePdf(HttpExchange exchange) throws Exception {
+        Optional<User> signedIn = currentUser(exchange);
+        User user = signedIn.orElse(demoUser);
+        int billId = intParam(exchange, "billId");
+        AuditedBill audited = audits.find(user.id(), billId)
+                .orElseThrow(() -> new ApiException(404, "Bill not found."));
+        if (!audited.discrepancy().hasOvercharge()) {
+            throw new ApiException(400, "This bill has no overcharge to dispute.");
+        }
+
+        byte[] pdf = DisputeReportExporter.exportDisputePdf(user, audited, audits.breakdown(audited.bill()));
+        if (signedIn.isPresent()) {
+            audits.markDisputed(audited.bill());
+        }
+        String fileName = "Dispute_Notice_" + audited.bill().getAccountNumber().replaceAll("[^A-Za-z0-9\\-]", "_")
+                + "_" + audited.bill().getBillingMonth() + ".pdf";
+        exchange.getResponseHeaders().set("Content-Disposition", "inline; filename=\"" + fileName + "\"");
+        sendBytes(exchange, 200, "application/pdf", pdf);
+    }
+
+    private void deleteBill(HttpExchange exchange) throws Exception {
+        User user = requireUser(exchange);
+        if (!audits.delete(user.id(), intParam(exchange, "id"))) {
+            throw new ApiException(404, "Bill not found.");
+        }
+        sendJson(exchange, 200, Map.of("success", true));
+    }
+
+    // ------------------------------------------------------------------ auth
+
+    private void register(HttpExchange exchange) throws Exception {
+        JsonObject body = readJson(exchange);
+        User user;
+        try {
+            user = auth.register(field(body, "name"), field(body, "email"), field(body, "password"), field(body, "address"));
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(400, e.getMessage());
+        }
+        sendJson(exchange, 200, sessionJson(user, "Account created."));
+    }
+
+    private void login(HttpExchange exchange) throws Exception {
+        JsonObject body = readJson(exchange);
+        User user = auth.login(field(body, "email"), field(body, "password"))
+                .orElseThrow(() -> new ApiException(401, "Invalid email or password."));
+        sendJson(exchange, 200, sessionJson(user, "Login successful."));
+    }
+
+    private void logout(HttpExchange exchange) throws Exception {
+        auth.endSession(bearerToken(exchange));
+        sendJson(exchange, 200, Map.of("success", true));
+    }
+
+    private void me(HttpExchange exchange) throws Exception {
+        User user = requireUser(exchange);
+        sendJson(exchange, 200, Map.of("userId", user.id(), "name", user.name(), "email", user.email()));
+    }
+
+    private Map<String, Object> sessionJson(User user, String message) throws Exception {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("success", true);
+        json.put("token", auth.createSession(user.id()));
+        json.put("userId", user.id());
+        json.put("name", user.name());
+        json.put("email", user.email());
+        json.put("message", message);
+        return json;
+    }
+
+    private Optional<User> currentUser(HttpExchange exchange) throws Exception {
+        String token = bearerToken(exchange);
+        if (token == null) {
+            return Optional.empty();
+        }
+        // A token was sent but is no longer valid: say so, rather than silently showing demo data.
+        Optional<User> user = auth.resolveSession(token);
+        if (user.isEmpty()) {
+            throw new ApiException(401, "Your session has expired. Please sign in again.");
+        }
+        return user;
+    }
+
+    private User requireUser(HttpExchange exchange) throws Exception {
+        return currentUser(exchange).orElseThrow(() -> new ApiException(401, "Please sign in first."));
+    }
+
+    private static String bearerToken(HttpExchange exchange) {
+        String header = exchange.getRequestHeaders().getFirst("Authorization");
+        if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return null;
+        }
+        String token = header.substring(7).trim();
+        return token.isEmpty() ? null : token;
+    }
+
+    // ------------------------------------------------------------------ JSON shaping
+
+    private Map<String, Object> recordJson(AuditedBill audited) {
+        UtilityBill bill = audited.bill();
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("id", bill.getId());
+        json.put("month", monthLabel(bill.getBillingMonth()));
+        json.put("account", bill.getAccountNumber());
+        json.put("provider", audited.provider().name());
+        json.put("utility", bill.getUtilityType());
+        json.put("unit", bill.getUnitLabel());
+        json.put("units", bill.getUnitsConsumed());
+        json.put("billingDays", bill.getBillingDays());
+        json.put("billed", bill.getBilledAmount());
+        json.put("legal", audited.discrepancy().getExpectedAmount());
+        json.put("delta", audited.discrepancy().getOverchargeAmount());
+        json.put("severity", audited.discrepancy().getSeverity());
+        json.put("reason", audited.discrepancy().getDiscrepancyReason());
+        json.put("status", bill.getStatus());
+        return json;
+    }
+
+    private Map<String, Object> forecastJson(Insights insights) {
+        ForecastResult forecast = insights.forecast();
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("month", monthLabel(insights.forecastMonth()));
+        json.put("units", forecast.predictedUnits());
+        json.put("cost", forecast.predictedCost());
+        json.put("rSquared", forecast.rSquaredPercent());
+        json.put("slope", forecast.slopeTrendPerMonth());
+        json.put("unit", insights.unitLabel());
+        return json;
+    }
+
+    /** Bar chart series: one bar per bill, the latest marked if anomalous, plus the forecast bar. */
+    private Map<String, Object> chartJson(Insights insights) {
+        List<String> labels = new ArrayList<>();
+        List<Double> values = new ArrayList<>();
+        List<String> kinds = new ArrayList<>();
+        List<ConsumptionDataPoint> series = insights.series();
+        for (int i = 0; i < series.size(); i++) {
+            boolean flagged = i == series.size() - 1 && insights.anomaly() != null && insights.anomaly().isAnomalous();
+            labels.add(monthLabel(series.get(i).getMonthLabel()));
+            values.add(series.get(i).getUnitsConsumed());
+            kinds.add(flagged ? "anomaly" : "actual");
+        }
+        if (insights.forecast() != null) {
+            labels.add(monthLabel(insights.forecastMonth()) + " (forecast)");
+            values.add(insights.forecast().predictedUnits());
+            kinds.add("forecast");
+        }
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("unit", insights.unitLabel());
+        json.put("labels", labels);
+        json.put("values", values);
+        json.put("kinds", kinds);
+        return json;
+    }
+
+    private static String monthLabel(String yearMonth) {
+        return YearMonth.parse(yearMonth).format(MONTH_LABEL);
+    }
+
+    private static double round2(double value) {
+        return Math.round(value * 100.0) / 100.0;
+    }
+
+    // ------------------------------------------------------------------ HTTP plumbing
+
+    private JsonObject readJson(HttpExchange exchange) throws Exception {
+        byte[] body = readBody(exchange, MAX_JSON_BYTES, "Request body is too large.");
+        try {
+            JsonObject json = gson.fromJson(new String(body, StandardCharsets.UTF_8), JsonObject.class);
+            if (json == null) {
+                throw new ApiException(400, "A JSON request body is required.");
             }
+            return json;
+        } catch (JsonSyntaxException e) {
+            throw new ApiException(400, "The request body is not valid JSON.");
         }
     }
 
-    /**
-     * REST Handler for /api/upload-audit (User PDF Upload)
-     */
-    static class UploadAuditApiHandler implements HttpHandler {
-        @Override
-        public void handle(HttpExchange exchange) throws IOException {
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendErrorResponse(exchange, "Only POST method accepted");
-                return;
-            }
+    private static String field(JsonObject json, String name) {
+        return json.has(name) && json.get(name).isJsonPrimitive() ? json.get(name).getAsString() : "";
+    }
 
-            try {
-                // Read binary body from client
-                byte[] rawBytes = exchange.getRequestBody().readAllBytes();
-                if (rawBytes.length == 0) {
-                    sendErrorResponse(exchange, "No file uploaded");
-                    return;
-                }
+    private static byte[] readBody(HttpExchange exchange, int maxBytes, String tooLargeMessage) throws Exception {
+        byte[] body = exchange.getRequestBody().readNBytes(maxBytes + 1);
+        if (body.length > maxBytes) {
+            throw new ApiException(413, tooLargeMessage);
+        }
+        if (body.length == 0) {
+            throw new ApiException(400, "The request body is empty.");
+        }
+        return body;
+    }
 
-                // If sent as multipart form-data or raw PDF, save directly
-                File uploadFile = new File("uploaded_bills/uploaded_bill_" + System.currentTimeMillis() + ".pdf");
-                
-                // Extract PDF stream (looking for %PDF marker if multipart)
-                int pdfStart = 0;
-                for (int i = 0; i < Math.min(rawBytes.length - 4, 1024); i++) {
-                    if (rawBytes[i] == '%' && rawBytes[i+1] == 'P' && rawBytes[i+2] == 'D' && rawBytes[i+3] == 'F') {
-                        pdfStart = i;
+    private static int intParam(HttpExchange exchange, String name) throws ApiException {
+        String query = exchange.getRequestURI().getQuery();
+        if (query != null) {
+            for (String pair : query.split("&")) {
+                String[] parts = pair.split("=", 2);
+                if (parts.length == 2 && parts[0].equals(name)) {
+                    try {
+                        return Integer.parseInt(parts[1]);
+                    } catch (NumberFormatException e) {
                         break;
                     }
                 }
-
-                int pdfEnd = rawBytes.length;
-                // If multipart, trim trailing boundary
-                for (int i = rawBytes.length - 1; i >= Math.max(0, rawBytes.length - 512); i--) {
-                    if (rawBytes[i] == '-' && i > 0 && rawBytes[i-1] == '-') {
-                        pdfEnd = i - 1;
-                        break;
-                    }
-                }
-
-                if (pdfEnd <= pdfStart) {
-                    pdfStart = 0;
-                    pdfEnd = rawBytes.length;
-                }
-
-                try (FileOutputStream fos = new FileOutputStream(uploadFile)) {
-                    fos.write(rawBytes, pdfStart, pdfEnd - pdfStart);
-                }
-
-                // Parse using PDFBox and Audit
-                PdfBillParser parser = new PdfBillParser();
-                UtilityBill bill = parser.parse(uploadFile, 1, 1);
-                TariffReconciliationService service = new TariffReconciliationService();
-                AuditDiscrepancy disc = service.auditBill(bill);
-
-                String json = String.format("""
-                {
-                    "month": "%s",
-                    "account": "%s",
-                    "utility": "%s",
-                    "units": %.1f,
-                    "billed": %.2f,
-                    "legal": %.2f,
-                    "delta": %.2f,
-                    "verdict": "%s",
-                    "reason": "%s"
-                }
-                """, bill.getBillingMonth(), bill.getAccountNumber(), bill.getUtilityType(),
-                        bill.getUnitsConsumed(), bill.getBilledAmount(),
-                        disc.getExpectedAmount(), disc.getOverchargeAmount(), disc.getSeverity(),
-                        disc.getDiscrepancyReason().replace("\"", "\\\""));
-
-                sendJsonResponse(exchange, json);
-            } catch (Exception e) {
-                logger.error("Error processing user uploaded PDF", e);
-                sendErrorResponse(exchange, "PDF Ingestion Error: " + e.getMessage());
             }
+        }
+        throw new ApiException(400, "A numeric '" + name + "' query parameter is required.");
+    }
+
+    /** First (or last) position of needle in haystack at or after from, or -1. */
+    private static int indexOf(byte[] haystack, byte[] needle, int from, boolean last) {
+        int found = -1;
+        outer:
+        for (int i = from; i <= haystack.length - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            found = i;
+            if (!last) {
+                break;
+            }
+        }
+        return found;
+    }
+
+    private void sendJson(HttpExchange exchange, int status, Object payload) throws IOException {
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        sendBytes(exchange, status, "application/json; charset=UTF-8", gson.toJson(payload).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void sendError(HttpExchange exchange, int status, String message) {
+        try {
+            sendJson(exchange, status, Map.of("error", message));
+        } catch (IOException e) {
+            logger.debug("Client went away before the error response could be sent", e);
         }
     }
 
-    /**
-     * REST Handler for /api/ml-diagnostics (Commons Math ML)
-     */
-    static class MlDiagnosticsApiHandler implements HttpHandler {
-        @Override
-        public void handle(HttpExchange exchange) throws IOException {
-            try {
-                List<ConsumptionDataPoint> history = new ArrayList<>();
-                history.add(new ConsumptionDataPoint(1, "Apr 2026", 280.0, 18.5, 2380.00));
-                history.add(new ConsumptionDataPoint(2, "May 2026", 295.0, 21.0, 2507.50));
-                history.add(new ConsumptionDataPoint(3, "Jun 2026", 320.0, 25.5, 2720.00));
-                history.add(new ConsumptionDataPoint(4, "Jul 2026", 340.0, 28.0, 2890.00));
-                history.add(new ConsumptionDataPoint(5, "Aug 2026", 330.0, 27.5, 2805.00));
-
-                ConsumptionDataPoint current = new ConsumptionDataPoint(6, "Sep 2026", 412.0, 23.0, 4680.00);
-                AnomalyDetector detector = new AnomalyDetector();
-                AnomalyReport report = detector.detectAnomaly(history, current);
-
-                history.add(current);
-                ConsumptionForecaster forecaster = new ConsumptionForecaster();
-                ConsumptionForecaster.ForecastResult forecast = forecaster.forecastNextMonth(history, 8.50);
-
-                StringBuilder suggestions = new StringBuilder("[");
-                for (int i = 0; i < report.getDiagnosticSuggestions().size(); i++) {
-                    suggestions.append("\"").append(report.getDiagnosticSuggestions().get(i).replace("\"", "\\\"")).append("\"");
-                    if (i < report.getDiagnosticSuggestions().size() - 1) suggestions.append(",");
-                }
-                suggestions.append("]");
-
-                String json = String.format("""
-                {
-                    "severity": "%s",
-                    "percentageSurge": %.1f,
-                    "zScore": %.2f,
-                    "projectedUnits": %.1f,
-                    "projectedCost": %.2f,
-                    "rSquared": %.1f,
-                    "suggestions": %s
-                }
-                """, report.getSeverity(), report.getPercentageSurge(), report.getZScore(),
-                        forecast.predictedUnits(), forecast.predictedCost(), forecast.rSquaredConfidence(), suggestions);
-
-                sendJsonResponse(exchange, json);
-            } catch (Exception e) {
-                sendErrorResponse(exchange, e.getMessage());
-            }
-        }
-    }
-
-    /**
-     * Download legal dispute PDF notice
-     */
-    static class DisputePdfApiHandler implements HttpHandler {
-        @Override
-        public void handle(HttpExchange exchange) throws IOException {
-            try {
-                File pdf = new File("sample_bills/Sample_Electricity_Bill_Overcharged.pdf");
-                PdfBillParser parser = new PdfBillParser();
-                UtilityBill bill = parser.parse(pdf, 1, 1);
-                TariffReconciliationService service = new TariffReconciliationService();
-                AuditDiscrepancy disc = service.auditBill(bill);
-
-                File disputePdf = new File("sample_bills/Dispute_Notice_" + bill.getAccountNumber() + ".pdf");
-                DisputeReportExporter.exportDisputePdf(bill, disc, disputePdf);
-
-                byte[] bytes = new FileInputStream(disputePdf).readAllBytes();
-                exchange.getResponseHeaders().set("Content-Type", "application/pdf");
-                exchange.getResponseHeaders().set("Content-Disposition", "inline; filename=" + disputePdf.getName());
-                exchange.sendResponseHeaders(200, bytes.length);
-                try (OutputStream os = exchange.getResponseBody()) {
-                    os.write(bytes);
-                }
-            } catch (Exception e) {
-                sendErrorResponse(exchange, e.getMessage());
-            }
-        }
-    }
-
-    /**
-     * REST Handler for /api/auth/register (User Registration)
-     */
-    static class RegisterApiHandler implements HttpHandler {
-        @Override
-        public void handle(HttpExchange exchange) throws IOException {
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendErrorResponse(exchange, "Only POST method accepted");
-                return;
-            }
-
-            try {
-                String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                // Parse simple json: name, email, password, address
-                String name = extractJsonField(body, "name");
-                String email = extractJsonField(body, "email");
-                String password = extractJsonField(body, "password");
-                String address = extractJsonField(body, "address");
-
-                // Validation Constraints
-                if (name.trim().length() < 2) {
-                    sendErrorResponse(exchange, "Full Name must be at least 2 characters.");
-                    return;
-                }
-                if (!name.matches("^[a-zA-Z\\s.'-]+$")) {
-                    sendErrorResponse(exchange, "Name contains invalid characters. Use letters and spaces only.");
-                    return;
-                }
-                if (!email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$")) {
-                    sendErrorResponse(exchange, "Please provide a valid email address (e.g. name@domain.com).");
-                    return;
-                }
-                if (password.length() < 6) {
-                    sendErrorResponse(exchange, "Password must be at least 6 characters long.");
-                    return;
-                }
-
-                String insertSql = "INSERT INTO users (name, email, password, address) VALUES (?, ?, ?, ?)";
-                try (java.sql.Connection conn = DatabaseManager.getConnection();
-                     java.sql.PreparedStatement ps = conn.prepareStatement(insertSql, java.sql.Statement.RETURN_GENERATED_KEYS)) {
-                    ps.setString(1, name);
-                    ps.setString(2, email.toLowerCase().trim());
-                    ps.setString(3, password);
-                    ps.setString(4, address.isEmpty() ? "Default Residence" : address);
-                    ps.executeUpdate();
-
-                    int newId = 1;
-                    try (var rs = ps.getGeneratedKeys()) {
-                        if (rs.next()) newId = rs.getInt(1);
-                    }
-
-                    String json = String.format("""
-                    {
-                        "success": true,
-                        "userId": %d,
-                        "name": "%s",
-                        "email": "%s",
-                        "message": "User registered successfully!"
-                    }
-                    """, newId, name.replace("\"", "\\\""), email.replace("\"", "\\\""));
-                    sendJsonResponse(exchange, json);
-                }
-            } catch (java.sql.SQLException e) {
-                if (e.getMessage().toLowerCase().contains("unique") || e.getMessage().toLowerCase().contains("constraint")) {
-                    sendErrorResponse(exchange, "An account with this email already exists.");
-                } else {
-                    logger.error("DB error on register", e);
-                    sendErrorResponse(exchange, "Database error: " + e.getMessage());
-                }
-            } catch (Exception e) {
-                logger.error("Registration error", e);
-                sendErrorResponse(exchange, "Registration failed: " + e.getMessage());
-            }
-        }
-    }
-
-    /**
-     * REST Handler for /api/auth/login (User Authentication)
-     */
-    static class LoginApiHandler implements HttpHandler {
-        @Override
-        public void handle(HttpExchange exchange) throws IOException {
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendErrorResponse(exchange, "Only POST method accepted");
-                return;
-            }
-
-            try {
-                String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                String email = extractJsonField(body, "email");
-                String password = extractJsonField(body, "password");
-
-                if (email.isEmpty() || password.isEmpty()) {
-                    sendErrorResponse(exchange, "Email and password are required.");
-                    return;
-                }
-
-                String querySql = "SELECT id, name, email, address FROM users WHERE LOWER(email) = ? AND password = ?";
-                try (java.sql.Connection conn = DatabaseManager.getConnection();
-                     java.sql.PreparedStatement ps = conn.prepareStatement(querySql)) {
-                    ps.setString(1, email.toLowerCase().trim());
-                    ps.setString(2, password);
-
-                    try (var rs = ps.executeQuery()) {
-                        if (rs.next()) {
-                            int id = rs.getInt("id");
-                            String name = rs.getString("name");
-                            String userEmail = rs.getString("email");
-                            String address = rs.getString("address");
-
-                            String json = String.format("""
-                            {
-                                "success": true,
-                                "userId": %d,
-                                "name": "%s",
-                                "email": "%s",
-                                "address": "%s",
-                                "message": "Login successful!"
-                            }
-                            """, id, name.replace("\"", "\\\""), userEmail.replace("\"", "\\\""),
-                                    (address != null ? address : "").replace("\"", "\\\""));
-                            sendJsonResponse(exchange, json);
-                        } else {
-                            sendErrorResponse(exchange, "Invalid email or password.");
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                logger.error("Login error", e);
-                sendErrorResponse(exchange, "Login failed: " + e.getMessage());
-            }
-        }
-    }
-
-    private static String extractJsonField(String json, String field) {
-        String key = "\"" + field + "\"";
-        int idx = json.indexOf(key);
-        if (idx == -1) return "";
-        int colonIdx = json.indexOf(":", idx + key.length());
-        if (colonIdx == -1) return "";
-        int quoteStart = json.indexOf("\"", colonIdx + 1);
-        if (quoteStart == -1) return "";
-        int quoteEnd = json.indexOf("\"", quoteStart + 1);
-        if (quoteEnd == -1) return "";
-        return json.substring(quoteStart + 1, quoteEnd);
-    }
-
-    private static void sendJsonResponse(HttpExchange exchange, String json) throws IOException {
-        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.getResponseHeaders().set("Cache-Control", "no-cache");
-        exchange.sendResponseHeaders(200, bytes.length);
-        try (OutputStream os = exchange.getResponseBody()) {
-            os.write(bytes);
-        }
-    }
-
-    private static void sendErrorResponse(HttpExchange exchange, String error) throws IOException {
-        String json = "{\"error\": \"" + error.replace("\"", "\\\"") + "\"}";
-        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.sendResponseHeaders(500, bytes.length);
+    private static void sendBytes(HttpExchange exchange, int status, String contentType, byte[] bytes) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", contentType);
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(bytes);
         }

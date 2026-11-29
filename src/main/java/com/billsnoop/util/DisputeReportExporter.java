@@ -1,6 +1,8 @@
 package com.billsnoop.util;
 
-import com.billsnoop.model.AuditDiscrepancy;
+import com.billsnoop.model.AuditedBill;
+import com.billsnoop.model.ChargeBreakdown;
+import com.billsnoop.model.User;
 import com.billsnoop.model.UtilityBill;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -8,92 +10,90 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
-import java.io.File;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.time.LocalDate;
+import java.util.Locale;
 
 /**
- * Generates formal printable dispute letters in PDF format using Apache PDFBox.
- * Enables the user to submit statutory dispute claims to utility providers.
+ * Generates a printable billing dispute letter as a PDF using Apache PDFBox.
+ * The letter shows the slab-by-slab recalculation so the provider can check the claim.
  */
 public class DisputeReportExporter {
-    private static final Logger logger = LoggerFactory.getLogger(DisputeReportExporter.class);
+    private static final PDType1Font REGULAR = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+    private static final PDType1Font BOLD = new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD);
+    private static final int WRAP_COLUMNS = 95;
 
-    public static File exportDisputePdf(UtilityBill bill, AuditDiscrepancy discrepancy, File outputFile) throws IOException {
-        logger.info("Generating formal PDF dispute letter: {}", outputFile.getAbsolutePath());
+    private DisputeReportExporter() {
+    }
 
-        if (outputFile.getParentFile() != null && !outputFile.getParentFile().exists()) {
-            outputFile.getParentFile().mkdirs();
-        }
-
-        try (PDDocument doc = new PDDocument()) {
-            PDPage page = new PDPage(PDRectangle.LETTER);
+    public static byte[] exportDisputePdf(User customer, AuditedBill audited, ChargeBreakdown breakdown) throws IOException {
+        UtilityBill bill = audited.bill();
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage(PDRectangle.A4);
             doc.addPage(page);
 
             try (PDPageContentStream content = new PDPageContentStream(doc, page)) {
-                // Header
                 content.beginText();
-                content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD), 16);
-                content.newLineAtOffset(50, 720);
-                content.showText("FORMAL NOTICE OF UTILITY BILLING DISCREPANCY");
-                content.newLineAtOffset(0, -25);
+                content.newLineAtOffset(50, 780);
 
-                // Meta Info
-                content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 10);
-                content.showText("Date of Notice: " + LocalDate.now());
-                content.newLineAtOffset(0, -15);
-                content.showText("Target Provider: Metro Power & Electric Grievance Department");
-                content.newLineAtOffset(0, -15);
-                content.showText("Account Number: " + bill.getAccountNumber());
-                content.newLineAtOffset(0, -15);
-                content.showText("Audited Billing Cycle: " + bill.getBillingMonth());
-                content.newLineAtOffset(0, -25);
+                line(content, BOLD, 15, 26, "NOTICE OF UTILITY BILLING DISCREPANCY");
 
-                // Body Section
-                content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD), 12);
-                content.showText("RECONCILIATION AUDIT FINDINGS:");
-                content.newLineAtOffset(0, -18);
+                line(content, REGULAR, 10, 15, "Date of notice: " + LocalDate.now());
+                line(content, REGULAR, 10, 15, "To: " + audited.provider().name() + ", Billing Grievance Department");
+                line(content, REGULAR, 10, 15, "From: " + customer.name()
+                        + (customer.address() == null || customer.address().isBlank() ? "" : ", " + customer.address()));
+                line(content, REGULAR, 10, 15, "Account number: " + bill.getAccountNumber());
+                line(content, REGULAR, 10, 26, "Billing month: " + bill.getBillingMonth()
+                        + " (" + bill.getBillingDays() + " days)");
 
-                content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 10);
-                content.showText(String.format("1. Total Consumption Units: %.1f %s", bill.getUnitsConsumed(), bill.getUtilityType().equals("WATER") ? "Gallons" : "kWh"));
-                content.newLineAtOffset(0, -15);
-                content.showText(String.format("2. Amount Invoiced by Provider: Rs. %.2f", bill.getBilledAmount()));
-                content.newLineAtOffset(0, -15);
-                content.showText(String.format("3. Statutory Recalculated Legal Due: Rs. %.2f", discrepancy.getExpectedAmount()));
-                content.newLineAtOffset(0, -15);
+                line(content, BOLD, 12, 18, "AUDIT FINDINGS");
+                line(content, REGULAR, 10, 15, String.format(Locale.ENGLISH, "Consumption billed: %.1f %s",
+                        bill.getUnitsConsumed(), bill.getUnitLabel()));
+                line(content, REGULAR, 10, 15, String.format(Locale.ENGLISH, "Amount invoiced by provider: Rs. %.2f",
+                        bill.getBilledAmount()));
+                line(content, REGULAR, 10, 15, String.format(Locale.ENGLISH, "Amount due under the tariff: Rs. %.2f",
+                        audited.discrepancy().getExpectedAmount()));
+                line(content, BOLD, 11, 26, String.format(Locale.ENGLISH, "Overcharge assessed: Rs. %.2f",
+                        audited.discrepancy().getOverchargeAmount()));
 
-                content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD), 11);
-                content.showText(String.format("4. NET OVERCHARGE ASSESSED: +Rs. %.2f", discrepancy.getOverchargeAmount()));
-                content.newLineAtOffset(0, -20);
+                line(content, BOLD, 12, 18, "TARIFF RECALCULATION");
+                for (ChargeBreakdown.ChargeLine charge : breakdown.lines()) {
+                    line(content, REGULAR, 10, 15, String.format(Locale.ENGLISH, "%s (%s): Rs. %.2f",
+                            charge.label(), charge.detail(), charge.amount()));
+                }
+                line(content, BOLD, 10, 26, String.format(Locale.ENGLISH, "Total due under the tariff: Rs. %.2f",
+                        breakdown.total()));
 
-                content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 10);
-                content.showText("Discrepancy Severity: " + discrepancy.getSeverity());
-                content.newLineAtOffset(0, -15);
-                content.showText("Reason: " + discrepancy.getDiscrepancyReason());
+                line(content, BOLD, 12, 18, "REQUEST FOR ADJUSTMENT");
+                String request = String.format(Locale.ENGLISH,
+                        "The amount billed does not reconcile with the applicable tariff slabs and surcharges shown above. "
+                                + "Please review this bill and apply a credit of Rs. %.2f to the next billing statement, "
+                                + "or explain in writing how the billed amount was calculated.",
+                        audited.discrepancy().getOverchargeAmount());
+                for (String wrapped : PdfText.wrap(request, WRAP_COLUMNS)) {
+                    line(content, REGULAR, 10, 14, wrapped);
+                }
+                content.newLineAtOffset(0, -12);
+                for (String wrapped : PdfText.wrap("Audit note: " + audited.discrepancy().getDiscrepancyReason(), WRAP_COLUMNS)) {
+                    line(content, REGULAR, 9, 13, wrapped);
+                }
                 content.newLineAtOffset(0, -30);
-
-                // Formal Demand
-                content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD), 11);
-                content.showText("REQUEST FOR ADJUSTMENT:");
-                content.newLineAtOffset(0, -18);
-
-                content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 9.5f);
-                content.showText("Based on state public utility regulations, the billed tariff slabs do not reconcile with the statutory");
-                content.newLineAtOffset(0, -14);
-                content.showText("rate schedule. Please apply a credit adjustment in the amount of $" + String.format("%.2f", discrepancy.getOverchargeAmount()) + " to the next billing statement.");
-                content.newLineAtOffset(0, -35);
-
-                content.showText("Generated by BillSnoop Automated Utility Audit Engine.");
+                line(content, REGULAR, 10, 30, "Signature: ______________________");
+                line(content, REGULAR, 8, 12, "Generated by BillSnoop. Tariff rates used are the ones configured in the application.");
                 content.endText();
             }
 
-            doc.save(outputFile);
+            doc.save(out);
+            return out.toByteArray();
         }
+    }
 
-        logger.info("Dispute PDF successfully generated at: {}", outputFile.getAbsolutePath());
-        return outputFile;
+    /** Writes one line and moves the cursor down by the given leading. */
+    private static void line(PDPageContentStream content, PDType1Font font, float size, float leading, String text) throws IOException {
+        content.setFont(font, size);
+        content.showText(PdfText.sanitize(text));
+        content.newLineAtOffset(0, -leading);
     }
 }

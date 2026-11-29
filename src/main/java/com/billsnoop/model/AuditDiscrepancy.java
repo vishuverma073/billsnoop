@@ -59,12 +59,12 @@ public class AuditDiscrepancy implements Serializable {
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
 
     public boolean hasOvercharge() {
-        return overchargeAmount > 0.05; // Ignore sub-nickel rounding
+        return overchargeAmount > 0.05; // ignore rounding noise
     }
 
     @Override
     public String toString() {
-        return String.format("[%s] Billed: $%.2f | Legal Expected: $%.2f | Delta: +$%.2f | Reason: %s",
+        return String.format("[%s] Billed: Rs. %.2f | Legal Expected: Rs. %.2f | Delta: +Rs. %.2f | Reason: %s",
                 severity, billedAmount, expectedAmount, overchargeAmount, discrepancyReason);
     }
 }

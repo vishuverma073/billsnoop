@@ -6,69 +6,56 @@ import org.slf4j.LoggerFactory;
 
 import java.io.Serializable;
 import java.util.List;
+import java.util.function.DoubleUnaryOperator;
 
 /**
- * Time-Series Forecasting Model using Ordinary Least Squares (OLS) Linear Regression.
- * Predicts next month's consumption and projected dollar cost from historical data points.
+ * Time-series forecast using Ordinary Least Squares linear regression (Apache Commons Math).
+ * Predicts the next month's consumption from the trend of earlier months.
  */
 public class ConsumptionForecaster {
     private static final Logger logger = LoggerFactory.getLogger(ConsumptionForecaster.class);
+
+    /** Minimum number of bills before a trend line means anything. */
+    public static final int MIN_HISTORY = 3;
 
     public record ForecastResult(
             int targetMonthIndex,
             double predictedUnits,
             double predictedCost,
-            double rSquaredConfidence,
+            double rSquaredPercent,
             double slopeTrendPerMonth
     ) implements Serializable {}
 
     /**
-     * Trains a SimpleRegression model on historical timeline points and forecasts the next cycle.
+     * Fits units against the month index and extrapolates one month past the last point.
      *
-     * @param history List of prior sequential data points
-     * @param averageUnitRate Historical or current statutory unit rate ($/kWh or $/gal)
-     * @return ForecastResult containing predicted units, cost, and R^2 confidence level
+     * @param history   sequential data points, oldest first
+     * @param costModel converts predicted units into a bill amount (the tariff calculation)
      */
-    public ForecastResult forecastNextMonth(List<ConsumptionDataPoint> history, double averageUnitRate) {
-        if (history == null || history.size() < 2) {
-            throw new IllegalArgumentException("At least 2 historical consumption points are required for time-series regression.");
+    public ForecastResult forecastNextMonth(List<ConsumptionDataPoint> history, DoubleUnaryOperator costModel) {
+        if (history == null || history.size() < MIN_HISTORY) {
+            throw new IllegalArgumentException("At least " + MIN_HISTORY + " historical consumption points are required.");
         }
 
-        SimpleRegression unitRegression = new SimpleRegression(true); // intercept = true
-
+        SimpleRegression regression = new SimpleRegression(true);
         for (ConsumptionDataPoint point : history) {
-            // X = time index (1, 2, 3...), Y = units consumed
-            unitRegression.addData(point.getTimeIndex(), point.getUnitsConsumed());
+            regression.addData(point.getTimeIndex(), point.getUnitsConsumed());
         }
 
-        int nextIndex = history.size() + 1;
-        double predictedUnits = unitRegression.predict(nextIndex);
+        int nextIndex = history.get(history.size() - 1).getTimeIndex() + 1;
+        double predictedUnits = Math.max(0.0, Math.round(regression.predict(nextIndex) * 10.0) / 10.0);
+        double predictedCost = Math.round(costModel.applyAsDouble(predictedUnits) * 100.0) / 100.0;
 
-        // Ensure non-negative consumption
-        predictedUnits = Math.max(50.0, Math.round(predictedUnits * 10.0) / 10.0);
-
-        // Estimated cost = predicted units * average unit rate + base meter fixed costs ($5.00)
-        double predictedCost = Math.round(((predictedUnits * averageUnitRate) + 5.00) * 100.0) / 100.0;
-
-        // R-squared goodness-of-fit (0.0 to 1.0)
-        double rSquared = unitRegression.getRSquare();
+        // R-squared is undefined when every month has the same usage; report that as no fit.
+        double rSquared = regression.getRSquare();
         if (Double.isNaN(rSquared) || rSquared < 0) {
-            rSquared = 0.85; // Fallback for small sample sizes
+            rSquared = 0.0;
         }
 
-        double slope = unitRegression.getSlope();
-
-        ForecastResult result = new ForecastResult(
-                nextIndex,
-                predictedUnits,
-                predictedCost,
-                Math.round(rSquared * 1000.0) / 10.0, // e.g. 94.2%
-                Math.round(slope * 100.0) / 100.0
-        );
-
-        logger.info("Forecasting complete for Month #{}: Projected Units={}, Projected Cost=${}, R² Confidence={}%",
-                nextIndex, predictedUnits, predictedCost, result.rSquaredConfidence());
-
+        ForecastResult result = new ForecastResult(nextIndex, predictedUnits, predictedCost,
+                Math.round(rSquared * 1000.0) / 10.0, Math.round(regression.getSlope() * 100.0) / 100.0);
+        logger.info("Forecast for month #{}: units={}, cost=Rs. {}, R²={}%",
+                nextIndex, predictedUnits, predictedCost, result.rSquaredPercent());
         return result;
     }
 }

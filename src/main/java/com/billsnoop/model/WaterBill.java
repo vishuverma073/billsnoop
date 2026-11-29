@@ -7,13 +7,16 @@ package com.billsnoop.model;
 public class WaterBill extends UtilityBill {
     private static final long serialVersionUID = 1L;
 
-    private double sewerageRatioPercent; // e.g., 0.75 means sewer charge = 75% of water charge
+    public static final double DEFAULT_SEWERAGE_RATIO = 0.25;        // sewer charge = 25% of water charge
+    public static final double DEFAULT_FIXED_SERVICE_CHARGE = 40.00; // Rs. per cycle
+
+    private double sewerageRatioPercent; // fraction of the water charge billed as sewerage
     private double fixedServiceCharge;   // Flat monthly connection fee
 
     public WaterBill() {
         super();
-        this.sewerageRatioPercent = 0.75;
-        this.fixedServiceCharge = 8.00;
+        this.sewerageRatioPercent = DEFAULT_SEWERAGE_RATIO;
+        this.fixedServiceCharge = DEFAULT_FIXED_SERVICE_CHARGE;
     }
 
     public WaterBill(Integer id, int userId, int providerId, String accountNumber,
@@ -27,6 +30,11 @@ public class WaterBill extends UtilityBill {
     @Override
     public String getUtilityType() {
         return "WATER";
+    }
+
+    @Override
+    public String getUnitLabel() {
+        return "kL";
     }
 
     public double getSewerageRatioPercent() { return sewerageRatioPercent; }

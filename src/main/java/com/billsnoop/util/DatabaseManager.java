@@ -10,50 +10,61 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 
 /**
- * Thread-safe Database Connection Pool Manager using HikariCP.
- * Supports SQLite (local embedded) and MySQL.
+ * Thread-safe database connection pool manager (HikariCP over embedded SQLite).
+ * The database file defaults to billsnoop.db and can be changed with the
+ * BILLSNOOP_DB environment variable or the billsnoop.db system property.
  */
 public class DatabaseManager {
     private static final Logger logger = LoggerFactory.getLogger(DatabaseManager.class);
     private static HikariDataSource dataSource;
 
-    // Default to portable embedded SQLite database stored in application folder
-    private static final String DB_URL = "jdbc:sqlite:billsnoop.db";
-
     private DatabaseManager() {
-        // Private constructor to prevent direct instantiation
     }
 
     public static synchronized void initialize() {
+        if (dataSource == null) {
+            initialize("jdbc:sqlite:" + resolveDatabasePath());
+        }
+    }
+
+    /** Opens the pool on an explicit JDBC URL (used by tests to point at a temp database). */
+    public static synchronized void initialize(String jdbcUrl) {
         if (dataSource != null) {
             return;
         }
+        logger.info("Initializing database connection pool for URL: {}", jdbcUrl);
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl(jdbcUrl);
+        config.setDriverClassName("org.sqlite.JDBC");
+        config.setPoolName("BillSnoopHikariPool");
+        config.setMaximumPoolSize(4);
+        config.setConnectionTimeout(10000);
+        // SQLite ignores foreign keys unless asked, and needs a busy timeout for concurrent writers.
+        config.addDataSourceProperty("foreign_keys", "true");
+        config.addDataSourceProperty("busy_timeout", "5000");
+        config.addDataSourceProperty("journal_mode", "WAL");
 
         try {
-            logger.info("Initializing HikariCP database connection pool for URL: {}", DB_URL);
-            HikariConfig config = new HikariConfig();
-            config.setJdbcUrl(DB_URL);
-            config.setDriverClassName("org.sqlite.JDBC"); // Explicit driver registration for SQLite + HikariCP
-            config.setPoolName("BillSnoopHikariPool");
-            config.setMaximumPoolSize(10);
-            config.setMinimumIdle(2);
-            config.setIdleTimeout(30000);
-            config.setConnectionTimeout(10000);
-
             dataSource = new HikariDataSource(config);
-            logger.info("Database connection pool initialized successfully.");
-
-            // Execute schema migrations on startup
             applySchema();
-            seedDefaultData();
+            seedReferenceData();
         } catch (Exception e) {
-            logger.error("Failed to initialize database connection pool", e);
-            throw new RuntimeException("Database initialization failure", e);
+            shutdown();
+            throw new IllegalStateException("Database initialization failure: " + e.getMessage(), e);
         }
+    }
+
+    private static String resolveDatabasePath() {
+        String path = System.getProperty("billsnoop.db");
+        if (path == null || path.isBlank()) {
+            path = System.getenv("BILLSNOOP_DB");
+        }
+        return (path == null || path.isBlank()) ? "billsnoop.db" : path;
     }
 
     public static Connection getConnection() throws SQLException {
@@ -63,93 +74,88 @@ public class DatabaseManager {
         return dataSource.getConnection();
     }
 
-    private static void applySchema() {
-        logger.info("Verifying and applying database schema from schema.sql...");
+    private static void applySchema() throws Exception {
         try (InputStream is = DatabaseManager.class.getResourceAsStream("/db/schema.sql")) {
             if (is == null) {
-                logger.warn("schema.sql not found in classpath. Skipping migration.");
-                return;
+                throw new IllegalStateException("db/schema.sql not found on the classpath");
             }
-
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-                 Connection conn = getConnection();
+                 Connection conn = dataSource.getConnection();
                  Statement stmt = conn.createStatement()) {
 
                 StringBuilder sql = new StringBuilder();
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    line = line.trim();
-                    if (line.isEmpty() || line.startsWith("--")) {
-                        continue;
-                    }
-                    // Strip inline comments if present
                     int commentIndex = line.indexOf("--");
                     if (commentIndex != -1) {
-                        line = line.substring(0, commentIndex).trim();
+                        line = line.substring(0, commentIndex);
                     }
-                    sql.append(line).append(" ");
+                    line = line.trim();
+                    if (line.isEmpty()) {
+                        continue;
+                    }
+                    sql.append(line).append(' ');
                     if (line.endsWith(";")) {
                         stmt.execute(sql.toString());
                         sql.setLength(0);
                     }
                 }
-                logger.info("Database schema applied successfully.");
+
+                // A database created by the first prototype stored plain-text passwords in a
+                // different column. Refuse to run on it instead of failing later with odd errors.
+                boolean hasHashColumn = false;
+                try (ResultSet rs = stmt.executeQuery("PRAGMA table_info(users)")) {
+                    while (rs.next()) {
+                        if ("password_hash".equals(rs.getString("name"))) {
+                            hasHashColumn = true;
+                        }
+                    }
+                }
+                if (!hasHashColumn) {
+                    throw new IllegalStateException(
+                            "the database file uses an old schema; delete it (or set BILLSNOOP_DB to a new path) and restart");
+                }
             }
-        } catch (Exception e) {
-            logger.error("Error executing schema.sql migration", e);
         }
+        logger.info("Database schema verified.");
     }
 
-    private static void seedDefaultData() {
-        // Seed default sample providers and tariff slabs if table is empty
-        String checkSql = "SELECT COUNT(*) FROM providers";
-        try (Connection conn = getConnection();
+    /**
+     * Seeds providers and tariff slabs on first start. The rates are SAMPLE values in rupees
+     * for demonstration, not the tariff order of any real regulator.
+     */
+    private static void seedReferenceData() throws SQLException {
+        try (Connection conn = dataSource.getConnection();
              Statement stmt = conn.createStatement();
-             var rs = stmt.executeQuery(checkSql)) {
+             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM providers")) {
 
             if (rs.next() && rs.getInt(1) == 0) {
-                logger.info("Seeding initial utility providers and tariff slabs...");
+                logger.info("Seeding sample utility providers and tariff slabs...");
                 stmt.executeUpdate("""
-                    INSERT INTO providers (name, utility_type, customer_care_email, state_jurisdiction)
-                    VALUES 
-                    ('Metro Power & Electric', 'ELECTRICITY', 'billing@metropower.com', 'State Grid A'),
-                    ('City Clean Water', 'WATER', 'support@citywater.gov', 'Municipal District 1'),
-                    ('National Gas Co', 'GAS', 'care@nationalgas.com', 'Regional Zone 4');
-                """);
+                    INSERT INTO providers (id, name, utility_type, customer_care_email, state_jurisdiction)
+                    VALUES
+                    (1, 'Metro Power & Electric', 'ELECTRICITY', 'billing@metropower.example', 'Sample State Grid'),
+                    (2, 'City Clean Water Board', 'WATER', 'support@citywater.example', 'Sample Municipal District')
+                    """);
 
                 stmt.executeUpdate("""
                     INSERT INTO tariff_slabs (provider_id, tier_name, min_units, max_units, rate_per_unit, effective_year)
-                    VALUES 
-                    (1, 'Tier 1 (Base Lifeline)', 0.0, 100.0, 0.10, 2026),
-                    (1, 'Tier 2 (Standard Usage)', 101.0, 300.0, 0.18, 2026),
-                    (1, 'Tier 3 (High Consumption)', 301.0, 999999.0, 0.30, 2026),
-                    (2, 'Tier 1 (Base Clean Water)', 0.0, 5000.0, 0.006, 2026),
-                    (2, 'Tier 2 (Excessive Water)', 5001.0, 999999.0, 0.012, 2026);
-                """);
-
-                stmt.executeUpdate("""
-                    INSERT INTO users (name, email, password, address)
-                    VALUES ('John Doe', 'john.doe@example.com', 'password123', '742 Evergreen Terrace');
-                """);
-                logger.info("Default seed data inserted successfully.");
+                    VALUES
+                    (1, 'Slab 1 (0-100 kWh)', 0.0, 100.0, 4.50, 2026),
+                    (1, 'Slab 2 (101-300 kWh)', 101.0, 300.0, 6.50, 2026),
+                    (1, 'Slab 3 (above 300 kWh)', 301.0, 999999.0, 8.00, 2026),
+                    (2, 'Slab 1 (0-20 kL)', 0.0, 20.0, 8.00, 2026),
+                    (2, 'Slab 2 (above 20 kL)', 21.0, 999999.0, 15.00, 2026)
+                    """);
             }
-        } catch (Exception e) {
-            logger.warn("Seed data insertion skipped or already exists: {}", e.getMessage());
-        }
-
-        // Auto-migrate users table if password column is missing in existing sqlite DB
-        try (Connection conn = getConnection();
-             Statement stmt = conn.createStatement()) {
-            stmt.executeUpdate("ALTER TABLE users ADD COLUMN password TEXT NOT NULL DEFAULT 'password123';");
-        } catch (Exception ignored) {
-            // Column already exists
         }
     }
 
     public static synchronized void shutdown() {
-        if (dataSource != null && !dataSource.isClosed()) {
-            logger.info("Closing HikariCP database pool...");
-            dataSource.close();
+        if (dataSource != null) {
+            if (!dataSource.isClosed()) {
+                dataSource.close();
+            }
             dataSource = null;
         }
     }

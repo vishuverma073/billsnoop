@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>BillSnoop — Utility Audit &amp; Forensic Intelligence</title>
+  <title>BillSnoop — Utility Bill Audit</title>
 
   <!-- Prevent Theme Flash -->
   <script>
@@ -21,7 +21,7 @@
   <!-- Tailwind CSS CDN for layout utilities -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Chart.js for data visualization -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <!-- Aesthetic Design System -->
   <link rel="stylesheet" href="/style.css">
 </head>
@@ -69,12 +69,12 @@
 
         <button onclick="switchTab('analytics'); toggleSidebar();" id="nav-analytics" class="nav-tab-btn">
           <span>🧠</span>
-          <span>AI &amp; Forecast</span>
+          <span>Analysis &amp; Forecast</span>
         </button>
 
         <button onclick="switchTab('dispute'); toggleSidebar();" id="nav-dispute" class="nav-tab-btn">
           <span>⚖️</span>
-          <span>Legal Dispute</span>
+          <span>Dispute Notice</span>
         </button>
       </nav>
     </div>
@@ -120,7 +120,7 @@
           <span class="text-xl">⚡</span>
           <span>BillSnoop</span>
         </div>
-        <span class="brand-subtitle-tag hidden sm:block">Utility Audit &amp; Forensic Intelligence</span>
+        <span class="brand-subtitle-tag hidden sm:block">Utility Bill Audit</span>
       </div>
 
       <!-- Right side: Theme Toggle, Auth Account & Sync -->
@@ -159,8 +159,14 @@
         Executive Overview
       </h2>
       <p id="page-subtitle" class="text-xs mt-0.5" style="color: var(--text-secondary)">
-        Real-time summary of audited utility statements and tariff reconciliation
+        Summary of your audited utility bills and tariff reconciliation
       </p>
+    </div>
+
+    <!-- Shown to signed-out visitors, who see the demo account -->
+    <div id="guestBanner" class="hidden mb-6 p-3 rounded-xl border text-xs flex items-center justify-between gap-3" style="background: var(--nav-active-bg); border-color: var(--accent-primary); color: var(--text-primary)">
+      <span>You are viewing the <strong>demo household</strong>. Sign in to audit and save your own bills.</span>
+      <button onclick="openAuthModal()" class="btn-primary text-xs py-1 px-3 whitespace-nowrap">Sign in</button>
     </div>
 
     <!-- ==================================================================== -->
@@ -173,30 +179,30 @@
         
         <!-- Card 1 -->
         <div class="aesthetic-card p-5 space-y-2">
-          <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-tertiary)">Audited Cycles</p>
-          <p id="kpi-total-bills" class="text-3xl font-bold" style="color: var(--text-primary)">6 Cycles</p>
-          <p class="text-[11px]" style="color: var(--accent-success)">● Ingested via Apache PDFBox</p>
+          <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-tertiary)">Audited Bills</p>
+          <p id="kpi-total-bills" class="text-3xl font-bold" style="color: var(--text-primary)">—</p>
+          <p id="kpi-total-sub" class="text-[11px]" style="color: var(--accent-success)">&nbsp;</p>
         </div>
 
         <!-- Card 2 -->
         <div class="aesthetic-card p-5 space-y-2" style="background: var(--accent-danger-bg); border-color: var(--accent-danger-border)">
           <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--accent-danger)">Detected Overcharge</p>
-          <p id="kpi-overcharge" class="text-3xl font-extrabold" style="color: var(--accent-danger)">₹1,180.00</p>
-          <p class="text-[11px]" style="color: var(--accent-danger)">Slab-2 Tariff Misapplied</p>
+          <p id="kpi-overcharge" class="text-3xl font-extrabold" style="color: var(--accent-danger)">—</p>
+          <p id="kpi-overcharge-sub" class="text-[11px]" style="color: var(--accent-danger)">&nbsp;</p>
         </div>
 
         <!-- Card 3 -->
         <div class="aesthetic-card p-5 space-y-2">
           <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-tertiary)">Latest Usage</p>
-          <p id="kpi-units" class="text-3xl font-bold" style="color: var(--text-primary)">412.0 kWh</p>
-          <p class="text-[11px]" style="color: var(--accent-warning)">▲ +22.4% abnormal surge</p>
+          <p id="kpi-units" class="text-3xl font-bold" style="color: var(--text-primary)">—</p>
+          <p id="kpi-units-sub" class="text-[11px]" style="color: var(--text-tertiary)">&nbsp;</p>
         </div>
 
         <!-- Card 4 -->
         <div class="aesthetic-card p-5 space-y-2">
-          <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-tertiary)">AI Forecast (Next Mo)</p>
-          <p id="kpi-forecast" class="text-3xl font-bold" style="color: var(--accent-primary)">₹3,480.00</p>
-          <p class="text-[11px]" style="color: var(--text-tertiary)">Confidence: 94.2% (Linear Reg.)</p>
+          <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-tertiary)">Forecast (Next Month)</p>
+          <p id="kpi-forecast" class="text-3xl font-bold" style="color: var(--accent-primary)">—</p>
+          <p id="kpi-forecast-sub" class="text-[11px]" style="color: var(--text-tertiary)">&nbsp;</p>
         </div>
 
       </section>
@@ -206,19 +212,19 @@
         <div onclick="switchTab('upload')" class="aesthetic-card p-6 cursor-pointer hover:border-indigo-500 transition space-y-2">
           <div class="text-2xl">📤</div>
           <h3 class="font-bold text-sm" style="color: var(--text-primary)">Upload Your Own Bill</h3>
-          <p class="text-xs" style="color: var(--text-secondary)">Drag &amp; drop any electricity or water statement PDF for automated audit.</p>
+          <p class="text-xs" style="color: var(--text-secondary)">Drag &amp; drop an electricity or water bill PDF to audit it.</p>
         </div>
 
         <div onclick="switchTab('analytics')" class="aesthetic-card p-6 cursor-pointer hover:border-indigo-500 transition space-y-2">
           <div class="text-2xl">🧠</div>
-          <h3 class="font-bold text-sm" style="color: var(--text-primary)">Run Machine Learning</h3>
-          <p class="text-xs" style="color: var(--text-secondary)">Inspect statistical Z-Scores, seasonal temperatures, and regression models.</p>
+          <h3 class="font-bold text-sm" style="color: var(--text-primary)">Analyse Usage</h3>
+          <p class="text-xs" style="color: var(--text-secondary)">Check the latest month for abnormal usage and forecast the next bill.</p>
         </div>
 
         <div onclick="switchTab('dispute')" class="aesthetic-card p-6 cursor-pointer hover:border-indigo-500 transition space-y-2">
           <div class="text-2xl">⚖️</div>
-          <h3 class="font-bold text-sm" style="color: var(--text-primary)">Export Formal Dispute</h3>
-          <p class="text-xs" style="color: var(--text-secondary)">Download printable legal notice citing state tariff commission slabs.</p>
+          <h3 class="font-bold text-sm" style="color: var(--text-primary)">Dispute an Overcharge</h3>
+          <p class="text-xs" style="color: var(--text-secondary)">Generate a printable dispute letter with the tariff recalculation.</p>
         </div>
       </section>
 
@@ -232,7 +238,7 @@
         <div>
           <h3 class="text-lg font-bold" style="color: var(--text-primary)">Upload Your Utility Bill PDF</h3>
           <p class="text-xs mt-1" style="color: var(--text-secondary)">
-            Our Apache PDFBox engine will parse your statement, extract consumption metrics, and verify statutory tariff slabs.
+            BillSnoop reads the text of your bill (account, billing month, units, amount due) and recalculates it against the tariff slabs. Scanned image PDFs are not supported.
           </p>
         </div>
 
@@ -241,7 +247,7 @@
           <input type="file" id="fileInput" accept="application/pdf" class="hidden" onchange="handleFileSelect(event)">
           <div class="text-4xl mb-3">📄</div>
           <p class="text-sm font-semibold" style="color: var(--text-primary)">Click to select a PDF or drag and drop</p>
-          <p class="text-xs mt-1" style="color: var(--text-tertiary)">Supports standard utility statements (.pdf)</p>
+          <p class="text-xs mt-1" style="color: var(--text-tertiary)">Text-based PDF, up to 10 MB</p>
         </div>
 
         <div id="uploadStatus" class="hidden p-4 rounded-xl text-xs space-y-2"></div>
@@ -261,8 +267,8 @@
     <div id="tab-ledger" class="tab-content space-y-6">
       <div class="aesthetic-card p-6 space-y-4">
         <div>
-          <h3 class="text-base font-bold" style="color: var(--text-primary)">Statutory Reconciliation Ledger</h3>
-          <p class="text-xs mt-0.5" style="color: var(--text-secondary)">Line-by-line recalculation comparing provider invoices to statutory rate regulations.</p>
+          <h3 class="text-base font-bold" style="color: var(--text-primary)">Audit Ledger</h3>
+          <p class="text-xs mt-0.5" style="color: var(--text-secondary)">Each bill's invoiced amount compared with the amount due under the tariff slabs.</p>
         </div>
 
         <div class="overflow-x-auto rounded-xl border" style="border-color: var(--surface-border)">
@@ -275,8 +281,9 @@
                 <th>Units Consumed</th>
                 <th>Billed Amt</th>
                 <th>Legal Due</th>
-                <th>Overcharge Delta</th>
-                <th>Audit Status</th>
+                <th>Overcharge</th>
+                <th>Status</th>
+                <th></th>
               </tr>
             </thead>
             <tbody id="table-body">
@@ -296,14 +303,19 @@
       <div class="aesthetic-card p-6 space-y-4">
         <div class="flex items-center justify-between">
           <div>
-            <h3 class="text-base font-bold" style="color: var(--text-primary)">Consumption Baseline &amp; OLS Linear Regression</h3>
-            <p class="text-xs" style="color: var(--text-secondary)">Time-series trend with 1-month forward predictive forecast</p>
+            <h3 class="text-base font-bold" style="color: var(--text-primary)">Monthly Consumption &amp; Forecast</h3>
+            <p class="text-xs" style="color: var(--text-secondary)">
+              <span style="color: #4f46e5">■</span> billed usage
+              <span style="color: #ef4444" class="ml-2">■</span> abnormal month
+              <span style="color: #10b981" class="ml-2">■</span> next-month forecast
+            </p>
           </div>
           <button onclick="runMlDiagnosticsTab()" class="btn-primary text-xs">
-            🧠 Run Z-Score Diagnostics
+            🧠 Run Diagnostics
           </button>
         </div>
 
+        <p id="chartEmpty" class="hidden text-xs" style="color: var(--text-tertiary)">No bills yet. Upload a bill to see your consumption here.</p>
         <div class="h-72 w-full">
           <canvas id="consumptionChart"></canvas>
         </div>
@@ -311,9 +323,9 @@
 
       <!-- ML Diagnostic Results Container -->
       <div id="mlResultsContainer" class="aesthetic-card p-6 space-y-4">
-        <h4 class="text-sm font-bold" style="color: var(--text-primary)">Statistical Diagnostic Analysis</h4>
+        <h4 class="text-sm font-bold" style="color: var(--text-primary)">Diagnostics</h4>
         <div id="mlResultsContent" class="text-xs space-y-3" style="color: var(--text-secondary)">
-          Click "Run Z-Score Diagnostics" above to evaluate historical usage points against ambient weather baselines.
+          Click "Run Diagnostics" to compare the latest month with your earlier bills and typical seasonal temperatures.
         </div>
       </div>
 
@@ -325,33 +337,13 @@
     <div id="tab-dispute" class="tab-content space-y-6">
       <div class="aesthetic-card p-8 max-w-2xl mx-auto space-y-6">
         <div>
-          <h3 class="text-lg font-bold" style="color: var(--text-primary)">Generate Statutory Dispute Notice</h3>
+          <h3 class="text-lg font-bold" style="color: var(--text-primary)">Generate a Dispute Notice</h3>
           <p class="text-xs mt-1" style="color: var(--text-secondary)">
-            Exports a formal, printable legal document citing contested tariff slabs, calculation deltas, and statutory adjustment demands.
+            Creates a printable letter to the provider showing the billed amount, the slab-by-slab tariff recalculation, and the credit requested.
           </p>
         </div>
 
-        <div class="p-4 rounded-xl border space-y-2 text-xs" style="background: var(--surface-bg-subtle); border-color: var(--surface-border)">
-          <div class="flex justify-between">
-            <span style="color: var(--text-secondary)">Target Provider:</span>
-            <span class="font-semibold" style="color: var(--text-primary)">Metro Power &amp; Electric</span>
-          </div>
-          <div class="flex justify-between">
-            <span style="color: var(--text-secondary)">Contested Account:</span>
-            <span class="font-mono font-semibold" style="color: var(--text-primary)">#MP-8839210-A</span>
-          </div>
-          <div class="flex justify-between">
-            <span style="color: var(--text-secondary)">Contested Overcharge:</span>
-            <span class="font-bold text-sm" style="color: var(--accent-danger)">₹1,180.00</span>
-          </div>
-        </div>
-
-        <div class="flex justify-center">
-          <a href="/api/dispute-pdf" target="_blank" class="btn-primary py-3 px-6 text-sm">
-            <span>⚖️</span>
-            <span>Download Dispute Notice (PDF)</span>
-          </a>
-        </div>
+        <div id="disputeContent" class="space-y-6"></div>
       </div>
     </div>
 
@@ -369,7 +361,7 @@
           </div>
           <div>
             <h3 id="authModalTitle" class="font-bold text-sm" style="color: var(--text-primary)">Sign In to BillSnoop</h3>
-            <p class="text-[11px]" style="color: var(--text-tertiary)">Sync your audited statements across devices</p>
+            <p class="text-[11px]" style="color: var(--text-tertiary)">Keep your audited bills in your own account</p>
           </div>
         </div>
         <button onclick="closeAuthModal()" class="w-7 h-7 rounded-lg flex items-center justify-center text-sm hover:bg-slate-500/10" style="color: var(--text-secondary)">

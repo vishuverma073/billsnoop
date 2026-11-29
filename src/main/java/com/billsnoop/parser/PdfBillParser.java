@@ -1,9 +1,7 @@
 package com.billsnoop.parser;
 
 import com.billsnoop.model.BillParsingException;
-import com.billsnoop.model.ElectricityBill;
 import com.billsnoop.model.UtilityBill;
-import com.billsnoop.model.WaterBill;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -12,111 +10,137 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.Month;
+import java.time.YearMonth;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * PDF Ingestion Engine using Apache PDFBox 3.x.
- * Extracts textual streams from uploaded utility statements and parses key billing metadata.
+ * PDF ingestion using Apache PDFBox 3.x.
+ * Extracts the text layer of a utility statement and pulls the billing fields out with regular expressions.
  */
 public class PdfBillParser {
     private static final Logger logger = LoggerFactory.getLogger(PdfBillParser.class);
 
-    // Regular Expression patterns for key bill metadata
-    private static final Pattern ACCOUNT_PATTERN = Pattern.compile("Account\\s*(?:Number|No|#)?[:\\s]*([A-Za-z0-9\\-]+)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern BILLING_MONTH_PATTERN = Pattern.compile("(?:Billing\\s*Month|Bill\\s*Period|Billing\\s*Date)[:\\s]*([A-Za-z0-9\\-]+)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern UNITS_PATTERN = Pattern.compile("(?:Units|Consumption|Usage|Total\\s*kWh|Gallons)[:\\s]*([0-9]+(?:\\.[0-9]+)?)\\s*(?:kWh|Gal|Units)?", Pattern.CASE_INSENSITIVE);
-    private static final Pattern AMOUNT_PATTERN = Pattern.compile("(?:Total\\s*Amount\\s*Due|Amount\\s*Billed|Total\\s*Due|Gross\\s*Amount)[:\\s]*\\$?([0-9]+(?:\\.[0-9]+)?)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern BILLING_DAYS_PATTERN = Pattern.compile("(?:Billing\\s*Days|Period\\s*Days)[:\\s]*([0-9]+)", Pattern.CASE_INSENSITIVE);
+    private static final String NUMBER = "([0-9][0-9,]*(?:\\.[0-9]+)?)";
+    private static final Pattern ACCOUNT_PATTERN = Pattern.compile(
+            "\\b(?:Account|Consumer|CA)\\b\\s*(?:Number|No\\.?|ID|#)?\\s*[:\\s]\\s*([A-Za-z0-9][A-Za-z0-9\\-/]*)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern BILLING_MONTH_PATTERN = Pattern.compile(
+            "(?:Billing\\s*Month|Bill\\s*Month|Bill\\s*Period|Billing\\s*Period|Billing\\s*Date|Bill\\s*Date)\\s*[:\\s]\\s*([^\\r\\n]+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern UNITS_PATTERN = Pattern.compile(
+            "(?:Total\\s*Consumption|Units\\s*Consumed|Net\\s*Units|Consumption|Units|Usage|Total\\s*kWh)\\s*[:\\s]\\s*" + NUMBER, Pattern.CASE_INSENSITIVE);
+    private static final Pattern AMOUNT_PATTERN = Pattern.compile(
+            "(?:Total\\s*Amount\\s*Due|Net\\s*Amount\\s*Payable|Amount\\s*Payable|Amount\\s*Billed|Total\\s*Due|Gross\\s*Amount)\\s*[:\\s]\\s*(?:Rs\\.?|INR|\\u20B9|\\$)?\\s*" + NUMBER, Pattern.CASE_INSENSITIVE);
+    private static final Pattern BILLING_DAYS_PATTERN = Pattern.compile(
+            "(?:Billing\\s*Days|Period\\s*Days|No\\.?\\s*of\\s*Days)\\s*[:\\s]\\s*([0-9]+)", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern ISO_MONTH = Pattern.compile("(\\d{4})-(\\d{1,2})(?!\\d)");
+    private static final Pattern NAMED_MONTH = Pattern.compile("([A-Za-z]{3,9})[\\s\\-,/]*(\\d{4})");
+    private static final Pattern NUMERIC_MONTH = Pattern.compile("(?<!\\d)(\\d{1,2})[/\\-](\\d{4})");
 
     /**
-     * Parses a digital utility bill PDF and returns a structured UtilityBill object.
+     * Parses a digital utility bill PDF into an ElectricityBill or WaterBill.
+     * The returned bill has no user or provider assigned yet.
      *
-     * @param file The PDF file on disk
-     * @param defaultUserId The ID of the user performing the audit
-     * @param defaultProviderId The ID of the provider in the database
-     * @return Extracted UtilityBill (ElectricityBill or WaterBill)
-     * @throws BillParsingException If PDF is unreadable or required fields are missing
+     * @throws BillParsingException if the PDF is unreadable or a mandatory field is missing
      */
-    public UtilityBill parse(File file, int defaultUserId, int defaultProviderId) throws BillParsingException {
+    public UtilityBill parse(File file) throws BillParsingException {
         if (file == null || !file.exists()) {
-            throw new BillParsingException("Specified PDF file does not exist or is null", file != null ? file.getPath() : "null");
+            throw new BillParsingException("The PDF file does not exist", file != null ? file.getPath() : "null");
         }
+        String path = file.getAbsolutePath();
 
-        logger.info("Starting PDF ingestion for file: {}", file.getAbsolutePath());
-        String extractedText;
-
+        String text;
         try (PDDocument document = Loader.loadPDF(file)) {
             if (document.isEncrypted()) {
-                throw new BillParsingException("PDF is password protected or encrypted", file.getAbsolutePath());
+                throw new BillParsingException("The PDF is password protected", path);
             }
-
-            PDFTextStripper textStripper = new PDFTextStripper();
-            extractedText = textStripper.getText(document);
+            text = new PDFTextStripper().getText(document);
         } catch (IOException e) {
-            logger.error("Failed to read PDF byte stream via PDFBox", e);
-            throw new BillParsingException("Failed to read PDF document stream", file.getAbsolutePath(), e);
+            throw new BillParsingException("The file is not a readable PDF document", path, e);
         }
 
-        if (extractedText == null || extractedText.trim().isEmpty()) {
-            throw new BillParsingException("PDF contains no extractable text (may be a raw raster scan or blank)", file.getAbsolutePath());
+        if (text == null || text.isBlank()) {
+            throw new BillParsingException("The PDF contains no extractable text (it may be a scanned image)", path);
         }
 
-        logger.debug("Extracted {} characters of text from PDF.", extractedText.length());
-
-        // Extract metadata using regex
-        String accountNumber = extractRegex(ACCOUNT_PATTERN, extractedText, "ACC-UNKNOWN");
-        String billingMonth = extractRegex(BILLING_MONTH_PATTERN, extractedText, "2026-09");
-        double unitsConsumed = extractDoubleRegex(UNITS_PATTERN, extractedText, 0.0);
-        double billedAmount = extractDoubleRegex(AMOUNT_PATTERN, extractedText, 0.0);
-        int billingDays = extractIntRegex(BILLING_DAYS_PATTERN, extractedText, 30);
-
-        if (unitsConsumed <= 0.0 || billedAmount <= 0.0) {
-            throw new BillParsingException(
-                    String.format("Failed to extract mandatory billing metrics (Units: %.1f, Amount: $%.2f)", unitsConsumed, billedAmount),
-                    file.getAbsolutePath()
-            );
+        Double units = findNumber(UNITS_PATTERN, text);
+        Double amount = findNumber(AMOUNT_PATTERN, text);
+        if (units == null || units <= 0) {
+            throw new BillParsingException("Could not find the units consumed on this bill", path);
+        }
+        if (amount == null || amount <= 0) {
+            throw new BillParsingException("Could not find the total amount due on this bill", path);
+        }
+        String monthText = find(BILLING_MONTH_PATTERN, text);
+        YearMonth month = monthText == null ? null : parseBillingMonth(monthText);
+        if (month == null) {
+            throw new BillParsingException("Could not find the billing month on this bill", path);
         }
 
-        // Determine bill type (Check for water indicators or default to electricity)
-        boolean isWater = extractedText.toLowerCase().contains("water") || extractedText.toLowerCase().contains("gallons");
+        String account = find(ACCOUNT_PATTERN, text);
+        Double days = findNumber(BILLING_DAYS_PATTERN, text);
 
-        UtilityBill bill;
-        if (isWater) {
-            bill = new WaterBill(null, defaultUserId, defaultProviderId, accountNumber, billingMonth, billingDays, unitsConsumed, billedAmount, 0.75, 8.00);
-        } else {
-            bill = new ElectricityBill(null, defaultUserId, defaultProviderId, accountNumber, billingMonth, billingDays, unitsConsumed, billedAmount, 0.02, 5.00);
-        }
+        UtilityBill bill = UtilityBill.ofType(detectUtilityType(text));
+        bill.setAccountNumber(account != null ? account : "UNKNOWN");
+        bill.setBillingMonth(month.toString());
+        bill.setBillingDays(days != null && days > 0 ? days.intValue() : 30);
+        bill.setUnitsConsumed(units);
+        bill.setBilledAmount(amount);
 
-        logger.info("Successfully parsed PDF into {}: {}", bill.getUtilityType(), bill);
+        logger.info("Parsed PDF into {}", bill);
         return bill;
     }
 
-    private String extractRegex(Pattern pattern, String text, String defaultValue) {
-        Matcher matcher = pattern.matcher(text);
-        if (matcher.find()) {
-            return matcher.group(1).trim();
+    /** Accepts "2026-09", "Sep 2026", "September-2026" and "09/2026". Returns null when none match. */
+    static YearMonth parseBillingMonth(String text) {
+        try {
+            Matcher iso = ISO_MONTH.matcher(text);
+            if (iso.find()) {
+                return YearMonth.of(Integer.parseInt(iso.group(1)), Integer.parseInt(iso.group(2)));
+            }
+            Matcher named = NAMED_MONTH.matcher(text);
+            while (named.find()) {
+                String prefix = named.group(1).substring(0, 3).toUpperCase(Locale.ROOT);
+                for (Month m : Month.values()) {
+                    if (m.name().startsWith(prefix)) {
+                        return YearMonth.of(Integer.parseInt(named.group(2)), m);
+                    }
+                }
+            }
+            Matcher numeric = NUMERIC_MONTH.matcher(text);
+            if (numeric.find()) {
+                return YearMonth.of(Integer.parseInt(numeric.group(2)), Integer.parseInt(numeric.group(1)));
+            }
+        } catch (RuntimeException ignored) {
+            // an out-of-range month number: treat as not found
         }
-        return defaultValue;
+        return null;
     }
 
-    private double extractDoubleRegex(Pattern pattern, String text, double defaultValue) {
-        Matcher matcher = pattern.matcher(text);
-        if (matcher.find()) {
-            try {
-                return Double.parseDouble(matcher.group(1).trim());
-            } catch (NumberFormatException ignored) {}
+    private static String detectUtilityType(String text) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (lower.contains("kwh") || lower.contains("electric")) {
+            return "ELECTRICITY";
         }
-        return defaultValue;
+        return lower.contains("water") || lower.contains("sewer") ? "WATER" : "ELECTRICITY";
     }
 
-    private int extractIntRegex(Pattern pattern, String text, int defaultValue) {
+    private static String find(Pattern pattern, String text) {
         Matcher matcher = pattern.matcher(text);
-        if (matcher.find()) {
-            try {
-                return Integer.parseInt(matcher.group(1).trim());
-            } catch (NumberFormatException ignored) {}
+        return matcher.find() ? matcher.group(1).trim() : null;
+    }
+
+    private static Double findNumber(Pattern pattern, String text) {
+        String raw = find(pattern, text);
+        if (raw == null) {
+            return null;
         }
-        return defaultValue;
+        try {
+            return Double.parseDouble(raw.replace(",", ""));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }

@@ -7,7 +7,7 @@ import java.util.Objects;
 /**
  * Abstract Base Class for all utility bills demonstrating:
  * 1. Abstraction & Encapsulation (protected fields, getters/setters)
- * 2. Polymorphic contract via calculateStatutoryBaseAmount()
+ * 2. Polymorphic contract via getUtilityType() / getUnitLabel()
  * 3. Serializable for file persistence & caching
  */
 public abstract class UtilityBill implements Serializable {
@@ -44,11 +44,16 @@ public abstract class UtilityBill implements Serializable {
         this.createdAt = LocalDate.now();
     }
 
-    /**
-     * Polymorphic method implemented by each specific utility (Electricity, Water, Gas).
-     * Calculates the raw energy/consumption cost before taxes.
-     */
+    /** Utility category of the concrete bill: ELECTRICITY or WATER. */
     public abstract String getUtilityType();
+
+    /** Unit of consumption printed next to quantities, e.g. kWh or kL. */
+    public abstract String getUnitLabel();
+
+    /** Creates an empty bill of the given utility type with that type's default surcharges. */
+    public static UtilityBill ofType(String utilityType) {
+        return "WATER".equalsIgnoreCase(utilityType) ? new WaterBill() : new ElectricityBill();
+    }
 
     // Getters and Setters
     public Integer getId() { return id; }
@@ -83,7 +88,7 @@ public abstract class UtilityBill implements Serializable {
 
     @Override
     public String toString() {
-        return String.format("[%s] Account: %s | Month: %s | Units: %.1f | Billed: $%.2f",
+        return String.format("[%s] Account: %s | Month: %s | Units: %.1f | Billed: Rs. %.2f",
                 getUtilityType(), accountNumber, billingMonth, unitsConsumed, billedAmount);
     }
 }

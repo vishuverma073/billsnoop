@@ -2,18 +2,21 @@ package com.billsnoop.model;
 
 /**
  * Concrete implementation of UtilityBill for Electricity.
- * Incorporates kWh metrics, power factor ratings, and regulatory fixed charges.
+ * Adds the per-unit fuel adjustment charge and the fixed meter rent.
  */
 public class ElectricityBill extends UtilityBill {
     private static final long serialVersionUID = 1L;
+
+    public static final double DEFAULT_FUEL_ADJUSTMENT_CHARGE = 0.20; // Rs. per kWh
+    public static final double DEFAULT_FIXED_METER_RENT = 50.00;      // Rs. per cycle
 
     private double fuelAdjustmentCharge; // FPA rate per kWh
     private double fixedMeterRent;
 
     public ElectricityBill() {
         super();
-        this.fuelAdjustmentCharge = 0.02; // Default $0.02/kWh
-        this.fixedMeterRent = 5.00;        // Standard $5 fixed charge
+        this.fuelAdjustmentCharge = DEFAULT_FUEL_ADJUSTMENT_CHARGE;
+        this.fixedMeterRent = DEFAULT_FIXED_METER_RENT;
     }
 
     public ElectricityBill(Integer id, int userId, int providerId, String accountNumber,
@@ -27,6 +30,11 @@ public class ElectricityBill extends UtilityBill {
     @Override
     public String getUtilityType() {
         return "ELECTRICITY";
+    }
+
+    @Override
+    public String getUnitLabel() {
+        return "kWh";
     }
 
     public double getFuelAdjustmentCharge() { return fuelAdjustmentCharge; }

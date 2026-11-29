@@ -7,4 +7,5 @@ sample_bills/
 .idea/
 *.iml
 .DS_Store
-uploaded_bills/
+*.db-shm
+*.db-wal

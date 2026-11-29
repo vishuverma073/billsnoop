@@ -56,7 +56,7 @@ public class AuditSession implements Serializable {
 
     @Override
     public String toString() {
-        return String.format("AuditSession['%s', SavedAt=%s, Bills=%d, Discrepancies=%d, TotalOvercharge=$%.2f]",
+        return String.format("AuditSession['%s', SavedAt=%s, Bills=%d, Discrepancies=%d, TotalOvercharge=Rs. %.2f]",
                 sessionTitle, savedTimestamp, auditedBills.size(), activeDiscrepancies.size(), totalOverchargesDetected);
     }
 }

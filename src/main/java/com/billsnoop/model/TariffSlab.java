@@ -3,7 +3,7 @@ package com.billsnoop.model;
 import java.io.Serializable;
 
 /**
- * Represents a tiered tariff rate slab (e.g., 0-100 kWh @ $0.10).
+ * Represents a tiered tariff rate slab (e.g., 0-100 kWh @ Rs. 4.50).
  * Implements Serializable for data persistence & caching.
  */
 public class TariffSlab implements Serializable {
@@ -52,6 +52,6 @@ public class TariffSlab implements Serializable {
 
     @Override
     public String toString() {
-        return String.format("%s (%.0f-%.0f units @ $%.2f/unit)", tierName, minUnits, maxUnits, ratePerUnit);
+        return String.format("%s (%.0f-%.0f units @ Rs. %.2f/unit)", tierName, minUnits, maxUnits, ratePerUnit);
     }
 }

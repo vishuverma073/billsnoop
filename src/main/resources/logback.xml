@@ -16,6 +16,11 @@
         </encoder>
     </appender>
 
+    <!-- PDFBox scans system fonts on first use and warns about every odd one; not actionable. -->
+    <logger name="org.apache.fontbox" level="ERROR" />
+    <logger name="org.apache.pdfbox" level="ERROR" />
+    <logger name="com.zaxxer.hikari" level="WARN" />
+
     <root level="INFO">
         <appender-ref ref="CONSOLE" />
         <appender-ref ref="FILE" />

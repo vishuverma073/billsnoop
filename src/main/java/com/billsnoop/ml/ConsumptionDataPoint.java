@@ -11,9 +11,9 @@ public class ConsumptionDataPoint implements Serializable {
 
     private int timeIndex;           // 1, 2, 3... (sequential month identifier)
     private String monthLabel;       // e.g., "Jan 2026", "2026-01"
-    private double unitsConsumed;    // kWh or Gallons
-    private double meanTemperature;  // Average monthly Celsius temperature (for weather normalization)
-    private double billedAmount;     // Total billed cost in dollars
+    private double unitsConsumed;    // kWh or kL
+    private double meanTemperature;  // Typical mean temperature of the month in Celsius
+    private double billedAmount;     // Total billed cost in rupees
 
     public ConsumptionDataPoint(int timeIndex, String monthLabel, double unitsConsumed, double meanTemperature, double billedAmount) {
         this.timeIndex = timeIndex;
@@ -31,7 +31,7 @@ public class ConsumptionDataPoint implements Serializable {
 
     @Override
     public String toString() {
-        return String.format("[%s #%d] Units: %.1f | Temp: %.1f°C | Cost: $%.2f",
+        return String.format("[%s #%d] Units: %.1f | Temp: %.1f°C | Cost: Rs. %.2f",
                 monthLabel, timeIndex, unitsConsumed, meanTemperature, billedAmount);
     }
 }
