@@ -13,8 +13,6 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.HexFormat;
-import java.util.Optional;
-import java.util.OptionalInt;
 
 /** Account registration, login and bearer-token sessions. */
 public class AuthService {
@@ -49,17 +47,17 @@ public class AuthService {
         if (address.length() > 100) {
             throw new IllegalArgumentException("Address must be at most 100 characters.");
         }
-        if (userDao.findByEmail(email).isPresent()) {
+        if (userDao.findByEmail(email) != null) {
             throw new IllegalArgumentException("An account with this email already exists.");
         }
         return userDao.create(name, email, PasswordHasher.hash(password), address);
     }
 
-    /** Returns the user when the email and password match an account. */
-    public Optional<User> login(String email, String password) throws SQLException {
-        Optional<String> hash = userDao.findPasswordHash(email);
-        if (hash.isEmpty() || !PasswordHasher.verify(password, hash.get())) {
-            return Optional.empty();
+    /** Returns the user when the email and password match an account, otherwise null. */
+    public User login(String email, String password) throws SQLException {
+        String hash = userDao.findPasswordHash(email);
+        if (hash == null || !PasswordHasher.verify(password, hash)) {
+            return null;
         }
         return userDao.findByEmail(email);
     }
@@ -73,12 +71,16 @@ public class AuthService {
         return token;
     }
 
-    public Optional<User> resolveSession(String token) throws SQLException {
+    /** Returns the user a session token belongs to, or null if the token is unknown or expired. */
+    public User resolveSession(String token) throws SQLException {
         if (token == null || token.isBlank()) {
-            return Optional.empty();
+            return null;
         }
-        OptionalInt userId = sessionDao.findUserId(sha256(token));
-        return userId.isPresent() ? userDao.findById(userId.getAsInt()) : Optional.empty();
+        Integer userId = sessionDao.findUserId(sha256(token));
+        if (userId == null) {
+            return null;
+        }
+        return userDao.findById(userId);
     }
 
     public void endSession(String token) throws SQLException {

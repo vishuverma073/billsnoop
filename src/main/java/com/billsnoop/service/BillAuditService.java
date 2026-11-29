@@ -24,7 +24,6 @@ import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * Application service tying the pipeline together:
@@ -39,9 +38,13 @@ public class BillAuditService {
     private final AnomalyDetector anomalyDetector = new AnomalyDetector();
     private final ConsumptionForecaster forecaster = new ConsumptionForecaster();
 
-    /** Usage analysis for one user. Anomaly and forecast are null until there are enough bills. */
+    /**
+     * Usage analysis for one user. Anomaly and forecast are null until there are enough bills.
+     * forecastCost is what the forecast consumption would cost under the tariff.
+     */
     public record Insights(String utilityType, String unitLabel, List<ConsumptionDataPoint> series,
-                           AnomalyReport anomaly, ForecastResult forecast, String forecastMonth) {
+                           AnomalyReport anomaly, ForecastResult forecast, String forecastMonth,
+                           double forecastCost) {
     }
 
     /**
@@ -52,9 +55,10 @@ public class BillAuditService {
     public AuditedBill auditPdf(File pdf, Integer saveForUserId)
             throws BillParsingException, TariffSlabNotFoundException, SQLException {
         UtilityBill bill = parser.parse(pdf);
-        Provider provider = providerDao.findByUtilityType(bill.getUtilityType())
-                .orElseThrow(() -> new TariffSlabNotFoundException(
-                        "No provider is configured for " + bill.getUtilityType() + " bills"));
+        Provider provider = providerDao.findByUtilityType(bill.getUtilityType());
+        if (provider == null) {
+            throw new TariffSlabNotFoundException("No provider is configured for " + bill.getUtilityType() + " bills");
+        }
         bill.setProviderId(provider.id());
 
         AuditDiscrepancy discrepancy = reconciliation.auditBill(bill);
@@ -80,18 +84,22 @@ public class BillAuditService {
         return ledger;
     }
 
-    /** A single bill, only if it belongs to the given user. */
-    public Optional<AuditedBill> find(int userId, int billId) throws SQLException, TariffSlabNotFoundException {
-        Optional<UtilityBill> bill = billDao.findById(billId);
-        if (bill.isEmpty() || bill.get().getUserId() != userId) {
-            return Optional.empty();
+    /** A single bill, or null if it does not exist or belongs to another user. */
+    public AuditedBill find(int userId, int billId) throws SQLException, TariffSlabNotFoundException {
+        UtilityBill bill = billDao.findById(billId).orElse(null);
+        if (bill == null || bill.getUserId() != userId) {
+            return null;
         }
-        return Optional.of(toAudited(bill.get()));
+        return toAudited(bill);
     }
 
+    /** Deletes a bill. Returns false if it does not exist or belongs to another user. */
     public boolean delete(int userId, int billId) throws SQLException {
-        Optional<UtilityBill> bill = billDao.findById(billId);
-        return bill.isPresent() && bill.get().getUserId() == userId && billDao.deleteById(billId);
+        UtilityBill bill = billDao.findById(billId).orElse(null);
+        if (bill == null || bill.getUserId() != userId) {
+            return false;
+        }
+        return billDao.deleteById(billId);
     }
 
     public void markDisputed(UtilityBill bill) throws SQLException {
@@ -103,15 +111,19 @@ public class BillAuditService {
      * Builds the consumption series for the utility of the user's most recent bill, then runs
      * anomaly detection on the latest month and forecasts the next one.
      */
-    public Insights insights(int userId) throws SQLException {
+    public Insights insights(int userId) throws SQLException, TariffSlabNotFoundException {
         List<UtilityBill> all = billDao.findByUserId(userId);
         if (all.isEmpty()) {
-            return new Insights(null, null, List.of(), null, null, null);
+            return new Insights(null, null, List.of(), null, null, null, 0.0);
         }
         UtilityBill latest = all.get(all.size() - 1);
-        List<UtilityBill> bills = all.stream()
-                .filter(b -> b.getProviderId() == latest.getProviderId())
-                .toList();
+        // Keep only the bills from the same provider as the latest one.
+        List<UtilityBill> bills = new ArrayList<>();
+        for (UtilityBill bill : all) {
+            if (bill.getProviderId() == latest.getProviderId()) {
+                bills.add(bill);
+            }
+        }
 
         YearMonth first = YearMonth.parse(bills.get(0).getBillingMonth());
         List<ConsumptionDataPoint> series = new ArrayList<>();
@@ -130,31 +142,31 @@ public class BillAuditService {
 
         ForecastResult forecast = null;
         String forecastMonth = null;
+        double forecastCost = 0.0;
         if (series.size() >= ConsumptionForecaster.MIN_HISTORY) {
-            forecast = forecaster.forecastNextMonth(series, units -> expectedCost(latest, units));
+            forecast = forecaster.forecastNextMonth(series);
             forecastMonth = YearMonth.parse(latest.getBillingMonth()).plusMonths(1).toString();
-        }
-        return new Insights(latest.getUtilityType(), latest.getUnitLabel(), series, anomaly, forecast, forecastMonth);
-    }
 
-    /** What the given consumption would cost under the tariff of the template bill's provider. */
-    private double expectedCost(UtilityBill template, double units) {
-        UtilityBill projected = UtilityBill.ofType(template.getUtilityType());
-        projected.setProviderId(template.getProviderId());
-        projected.setUnitsConsumed(units);
-        try {
-            return reconciliation.computeCharges(projected).total();
-        } catch (TariffSlabNotFoundException | SQLException e) {
-            throw new IllegalStateException("Cannot price the forecast: " + e.getMessage(), e);
+            // Price the predicted units with the same tariff calculation used for audits.
+            UtilityBill projected = UtilityBill.ofType(latest.getUtilityType());
+            projected.setProviderId(latest.getProviderId());
+            projected.setUnitsConsumed(forecast.predictedUnits());
+            forecastCost = reconciliation.computeCharges(projected).total();
         }
+        return new Insights(latest.getUtilityType(), latest.getUnitLabel(), series, anomaly, forecast,
+                forecastMonth, forecastCost);
     }
 
     private AuditedBill toAudited(UtilityBill bill) throws SQLException, TariffSlabNotFoundException {
-        Provider provider = providerDao.findById(bill.getProviderId())
-                .orElseThrow(() -> new SQLException("Bill " + bill.getId() + " references a missing provider"));
+        Provider provider = providerDao.findById(bill.getProviderId());
+        if (provider == null) {
+            throw new SQLException("Bill " + bill.getId() + " references a missing provider");
+        }
         // Every stored bill has a stored audit; recompute only if the row is somehow missing.
-        Optional<AuditDiscrepancy> stored = discrepancyDao.findByBillId(bill.getId());
-        AuditDiscrepancy discrepancy = stored.isPresent() ? stored.get() : reconciliation.auditBill(bill);
+        AuditDiscrepancy discrepancy = discrepancyDao.findByBillId(bill.getId());
+        if (discrepancy == null) {
+            discrepancy = reconciliation.auditBill(bill);
+        }
         return new AuditedBill(bill, discrepancy, provider);
     }
 }

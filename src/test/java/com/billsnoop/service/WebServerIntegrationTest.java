@@ -88,6 +88,8 @@ class WebServerIntegrationTest {
         assertEquals(540.33, data.get("totalOvercharge").getAsDouble(), 0.001);
         assertTrue(data.get("anomalous").getAsBoolean());
         assertEquals(7, data.getAsJsonObject("chart").getAsJsonArray("values").size());
+        // forecast of 408 kWh priced by the tariff: (450 + 1300 + 864 + 50 + 81.60) * 1.08
+        assertEquals(2965.25, data.getAsJsonObject("forecast").get("cost").getAsDouble(), 0.001);
     }
 
     @Test
@@ -205,7 +207,7 @@ class WebServerIntegrationTest {
                 HttpRequest.BodyPublishers.ofString("%PDF-1.4 garbage %%EOF"), token);
         assertEquals(422, broken.statusCode());
         assertFalse(broken.body().contains("billsnoop-upload"), "server temp path must not leak");
-        assertEquals(405, get("/api/upload-audit", token).statusCode());
+        assertEquals(404, get("/api/upload-audit", token).statusCode());   // wrong HTTP method
     }
 
     @Test

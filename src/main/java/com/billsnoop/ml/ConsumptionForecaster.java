@@ -6,7 +6,6 @@ import org.slf4j.LoggerFactory;
 
 import java.io.Serializable;
 import java.util.List;
-import java.util.function.DoubleUnaryOperator;
 
 /**
  * Time-series forecast using Ordinary Least Squares linear regression (Apache Commons Math).
@@ -21,7 +20,6 @@ public class ConsumptionForecaster {
     public record ForecastResult(
             int targetMonthIndex,
             double predictedUnits,
-            double predictedCost,
             double rSquaredPercent,
             double slopeTrendPerMonth
     ) implements Serializable {}
@@ -29,10 +27,9 @@ public class ConsumptionForecaster {
     /**
      * Fits units against the month index and extrapolates one month past the last point.
      *
-     * @param history   sequential data points, oldest first
-     * @param costModel converts predicted units into a bill amount (the tariff calculation)
+     * @param history sequential data points, oldest first
      */
-    public ForecastResult forecastNextMonth(List<ConsumptionDataPoint> history, DoubleUnaryOperator costModel) {
+    public ForecastResult forecastNextMonth(List<ConsumptionDataPoint> history) {
         if (history == null || history.size() < MIN_HISTORY) {
             throw new IllegalArgumentException("At least " + MIN_HISTORY + " historical consumption points are required.");
         }
@@ -44,7 +41,6 @@ public class ConsumptionForecaster {
 
         int nextIndex = history.get(history.size() - 1).getTimeIndex() + 1;
         double predictedUnits = Math.max(0.0, Math.round(regression.predict(nextIndex) * 10.0) / 10.0);
-        double predictedCost = Math.round(costModel.applyAsDouble(predictedUnits) * 100.0) / 100.0;
 
         // R-squared is undefined when every month has the same usage; report that as no fit.
         double rSquared = regression.getRSquare();
@@ -52,10 +48,9 @@ public class ConsumptionForecaster {
             rSquared = 0.0;
         }
 
-        ForecastResult result = new ForecastResult(nextIndex, predictedUnits, predictedCost,
+        ForecastResult result = new ForecastResult(nextIndex, predictedUnits,
                 Math.round(rSquared * 1000.0) / 10.0, Math.round(regression.getSlope() * 100.0) / 100.0);
-        logger.info("Forecast for month #{}: units={}, cost=Rs. {}, R²={}%",
-                nextIndex, predictedUnits, predictedCost, result.rSquaredPercent());
+        logger.info("Forecast for month #{}: units={}, R²={}%", nextIndex, predictedUnits, result.rSquaredPercent());
         return result;
     }
 }

@@ -15,6 +15,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonSyntaxException;
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,7 +35,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.Executors;
 
 /**
@@ -43,7 +43,7 @@ import java.util.concurrent.Executors;
  * Signed-in users work on their own bills. Signed-out visitors get a read-only view of the
  * demo account and can audit a PDF without it being stored.
  */
-public class WebServer {
+public class WebServer implements HttpHandler {
     private static final Logger logger = LoggerFactory.getLogger(WebServer.class);
     private static final int MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
     private static final int MAX_JSON_BYTES = 64 * 1024;
@@ -64,11 +64,6 @@ public class WebServer {
         this.sampleDir = sampleDir;
     }
 
-    /** A handler that may fail; failures are turned into JSON error responses by {@link #route}. */
-    private interface Handler {
-        void handle(HttpExchange exchange) throws Exception;
-    }
-
     /** An error with an HTTP status and a message that is safe to show to the client. */
     private static class ApiException extends Exception {
         final int status;
@@ -86,18 +81,8 @@ public class WebServer {
         sampleBill = DemoDataSeeder.overchargedSample(sampleDir, latestSampleMonth);
 
         server = HttpServer.create(new InetSocketAddress(port), 0);
-        server.createContext("/", this::serveStatic);
-        route("/api/dashboard", "GET", this::dashboard);
-        route("/api/ml-diagnostics", "GET", this::mlDiagnostics);
-        route("/api/upload-audit", "POST", this::uploadAudit);
-        route("/api/audit-sample", "POST", this::auditSample);
-        route("/api/dispute-pdf", "GET", this::disputePdf);
-        route("/api/bills", "DELETE", this::deleteBill);
-        route("/api/auth/register", "POST", this::register);
-        route("/api/auth/login", "POST", this::login);
-        route("/api/auth/logout", "POST", this::logout);
-        route("/api/auth/me", "GET", this::me);
-        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.createContext("/", this);   // every request goes to handle() below
+        server.setExecutor(Executors.newFixedThreadPool(8));
         server.start();
         logger.info("BillSnoop is running at http://localhost:{}", getPort());
     }
@@ -114,68 +99,100 @@ public class WebServer {
         return server != null ? server.getAddress().getPort() : port;
     }
 
-    private void route(String path, String method, Handler handler) {
-        server.createContext(path, exchange -> {
-            try {
-                if (!path.equals(exchange.getRequestURI().getPath())) {
-                    throw new ApiException(404, "Not found");
-                }
-                if (!method.equalsIgnoreCase(exchange.getRequestMethod())) {
-                    throw new ApiException(405, "Only " + method + " is accepted on " + path);
-                }
-                handler.handle(exchange);
-            } catch (ApiException e) {
-                sendError(exchange, e.status, e.getMessage());
-            } catch (BillParsingException e) {
-                sendError(exchange, 422, e.getUserMessage() + ".");
-            } catch (Exception e) {
-                logger.error("Unhandled error on {} {}", exchange.getRequestMethod(), path, e);
-                sendError(exchange, 500, "Internal server error.");
-            } finally {
-                exchange.close();
+    /** Entry point for every HTTP request: picks the method that serves the requested path. */
+    @Override
+    public void handle(HttpExchange exchange) {
+        String path = exchange.getRequestURI().getPath();
+        String method = exchange.getRequestMethod().toUpperCase(Locale.ROOT);
+        try {
+            if (!path.startsWith("/api/")) {
+                serveStatic(exchange, path, method);
+            } else if (path.equals("/api/dashboard") && method.equals("GET")) {
+                dashboard(exchange);
+            } else if (path.equals("/api/ml-diagnostics") && method.equals("GET")) {
+                mlDiagnostics(exchange);
+            } else if (path.equals("/api/upload-audit") && method.equals("POST")) {
+                uploadAudit(exchange);
+            } else if (path.equals("/api/audit-sample") && method.equals("POST")) {
+                auditSample(exchange);
+            } else if (path.equals("/api/dispute-pdf") && method.equals("GET")) {
+                disputePdf(exchange);
+            } else if (path.equals("/api/bills") && method.equals("DELETE")) {
+                deleteBill(exchange);
+            } else if (path.equals("/api/auth/register") && method.equals("POST")) {
+                register(exchange);
+            } else if (path.equals("/api/auth/login") && method.equals("POST")) {
+                login(exchange);
+            } else if (path.equals("/api/auth/logout") && method.equals("POST")) {
+                logout(exchange);
+            } else if (path.equals("/api/auth/me") && method.equals("GET")) {
+                me(exchange);
+            } else {
+                throw new ApiException(404, "No such API endpoint: " + method + " " + path);
             }
-        });
+        } catch (ApiException e) {
+            sendError(exchange, e.status, e.getMessage());
+        } catch (BillParsingException e) {
+            sendError(exchange, 422, e.getUserMessage() + ".");
+        } catch (Exception e) {
+            logger.error("Unhandled error on {} {}", method, path, e);
+            sendError(exchange, 500, "Internal server error.");
+        } finally {
+            exchange.close();
+        }
     }
 
     // ------------------------------------------------------------------ static files
 
-    private void serveStatic(HttpExchange exchange) throws IOException {
-        try (exchange) {
-            String path = exchange.getRequestURI().getPath();
-            if (path.equals("/")) {
-                path = "/index.html";
-            }
-            InputStream is = path.contains("..") ? null : WebServer.class.getResourceAsStream("/public" + path);
-            if (is == null || !"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendBytes(exchange, 404, "text/plain; charset=UTF-8", "404 Not Found".getBytes(StandardCharsets.UTF_8));
-                return;
-            }
-            String contentType = "text/html; charset=UTF-8";
-            if (path.endsWith(".js")) contentType = "application/javascript; charset=UTF-8";
-            else if (path.endsWith(".css")) contentType = "text/css; charset=UTF-8";
-            else if (path.endsWith(".svg")) contentType = "image/svg+xml";
-
-            exchange.getResponseHeaders().set("Cache-Control", "no-cache");
-            try (is) {
-                sendBytes(exchange, 200, contentType, is.readAllBytes());
-            }
+    private void serveStatic(HttpExchange exchange, String path, String method) throws IOException {
+        if (path.equals("/")) {
+            path = "/index.html";
         }
+        // ".." is refused so a request cannot climb out of the public folder.
+        InputStream file = null;
+        if (method.equals("GET") && !path.contains("..")) {
+            file = WebServer.class.getResourceAsStream("/public" + path);
+        }
+        if (file == null) {
+            sendBytes(exchange, 404, "text/plain; charset=UTF-8", "404 Not Found".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
+        String contentType = "text/html; charset=UTF-8";
+        if (path.endsWith(".js")) {
+            contentType = "application/javascript; charset=UTF-8";
+        } else if (path.endsWith(".css")) {
+            contentType = "text/css; charset=UTF-8";
+        }
+        byte[] content = file.readAllBytes();
+        file.close();
+        exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+        sendBytes(exchange, 200, contentType, content);
     }
 
     // ------------------------------------------------------------------ bills
 
     private void dashboard(HttpExchange exchange) throws Exception {
-        Optional<User> signedIn = currentUser(exchange);
-        User user = signedIn.orElse(demoUser);
+        User signedIn = currentUser(exchange);
+        User user = signedIn != null ? signedIn : demoUser;
         List<AuditedBill> ledger = audits.ledger(user.id());
         Insights insights = audits.insights(user.id());
 
+        double totalOvercharge = 0.0;
+        int overchargedBills = 0;
+        for (AuditedBill audited : ledger) {
+            totalOvercharge += audited.discrepancy().getOverchargeAmount();
+            if (audited.discrepancy().hasOvercharge()) {
+                overchargedBills++;
+            }
+        }
+
         Map<String, Object> json = new LinkedHashMap<>();
-        json.put("guest", signedIn.isEmpty());
+        json.put("guest", signedIn == null);
         json.put("userName", user.name());
         json.put("totalBills", ledger.size());
-        json.put("totalOvercharge", round2(ledger.stream().mapToDouble(a -> a.discrepancy().getOverchargeAmount()).sum()));
-        json.put("overchargedBills", ledger.stream().filter(a -> a.discrepancy().hasOvercharge()).count());
+        json.put("totalOvercharge", round2(totalOvercharge));
+        json.put("overchargedBills", overchargedBills);
 
         if (!ledger.isEmpty()) {
             UtilityBill latest = ledger.get(ledger.size() - 1).bill();
@@ -201,7 +218,10 @@ public class WebServer {
     }
 
     private void mlDiagnostics(HttpExchange exchange) throws Exception {
-        User user = currentUser(exchange).orElse(demoUser);
+        User user = currentUser(exchange);
+        if (user == null) {
+            user = demoUser;
+        }
         Insights insights = audits.insights(user.id());
         AnomalyReport anomaly = insights.anomaly();
 
@@ -232,8 +252,8 @@ public class WebServer {
         byte[] body = readBody(exchange, MAX_UPLOAD_BYTES, "The PDF is larger than 10 MB.");
         // Accept a raw PDF body or a multipart form: either way the document is the bytes
         // from the %PDF header to the last %%EOF marker.
-        int start = indexOf(body, "%PDF".getBytes(StandardCharsets.US_ASCII), 0, false);
-        int end = indexOf(body, "%%EOF".getBytes(StandardCharsets.US_ASCII), 0, true);
+        int start = findMarker(body, "%PDF", false);
+        int end = findMarker(body, "%%EOF", true);
         if (start < 0 || end < start) {
             throw new ApiException(400, "The uploaded file is not a PDF.");
         }
@@ -255,11 +275,12 @@ public class WebServer {
 
     /** Audits a PDF, saving it when the caller is signed in, and returns the result with its breakdown. */
     private void respondWithAudit(HttpExchange exchange, File pdf) throws Exception {
-        Optional<User> user = currentUser(exchange);
-        AuditedBill audited = audits.auditPdf(pdf, user.map(User::id).orElse(null));
+        User user = currentUser(exchange);
+        Integer saveForUserId = user != null ? user.id() : null;   // guests are not saved
+        AuditedBill audited = audits.auditPdf(pdf, saveForUserId);
 
         Map<String, Object> json = recordJson(audited);
-        json.put("saved", user.isPresent());
+        json.put("saved", user != null);
         List<Map<String, Object>> lines = new ArrayList<>();
         for (ChargeBreakdown.ChargeLine line : audits.breakdown(audited.bill()).lines()) {
             Map<String, Object> entry = new LinkedHashMap<>();
@@ -273,17 +294,18 @@ public class WebServer {
     }
 
     private void disputePdf(HttpExchange exchange) throws Exception {
-        Optional<User> signedIn = currentUser(exchange);
-        User user = signedIn.orElse(demoUser);
-        int billId = intParam(exchange, "billId");
-        AuditedBill audited = audits.find(user.id(), billId)
-                .orElseThrow(() -> new ApiException(404, "Bill not found."));
+        User signedIn = currentUser(exchange);
+        User user = signedIn != null ? signedIn : demoUser;
+        AuditedBill audited = audits.find(user.id(), intParam(exchange, "billId"));
+        if (audited == null) {
+            throw new ApiException(404, "Bill not found.");
+        }
         if (!audited.discrepancy().hasOvercharge()) {
             throw new ApiException(400, "This bill has no overcharge to dispute.");
         }
 
         byte[] pdf = DisputeReportExporter.exportDisputePdf(user, audited, audits.breakdown(audited.bill()));
-        if (signedIn.isPresent()) {
+        if (signedIn != null) {
             audits.markDisputed(audited.bill());
         }
         String fileName = "Dispute_Notice_" + audited.bill().getAccountNumber().replaceAll("[^A-Za-z0-9\\-]", "_")
@@ -315,8 +337,10 @@ public class WebServer {
 
     private void login(HttpExchange exchange) throws Exception {
         JsonObject body = readJson(exchange);
-        User user = auth.login(field(body, "email"), field(body, "password"))
-                .orElseThrow(() -> new ApiException(401, "Invalid email or password."));
+        User user = auth.login(field(body, "email"), field(body, "password"));
+        if (user == null) {
+            throw new ApiException(401, "Invalid email or password.");
+        }
         sendJson(exchange, 200, sessionJson(user, "Login successful."));
     }
 
@@ -341,21 +365,26 @@ public class WebServer {
         return json;
     }
 
-    private Optional<User> currentUser(HttpExchange exchange) throws Exception {
+    /** The signed-in user making the request, or null for a guest. */
+    private User currentUser(HttpExchange exchange) throws Exception {
         String token = bearerToken(exchange);
         if (token == null) {
-            return Optional.empty();
+            return null;
         }
         // A token was sent but is no longer valid: say so, rather than silently showing demo data.
-        Optional<User> user = auth.resolveSession(token);
-        if (user.isEmpty()) {
+        User user = auth.resolveSession(token);
+        if (user == null) {
             throw new ApiException(401, "Your session has expired. Please sign in again.");
         }
         return user;
     }
 
     private User requireUser(HttpExchange exchange) throws Exception {
-        return currentUser(exchange).orElseThrow(() -> new ApiException(401, "Please sign in first."));
+        User user = currentUser(exchange);
+        if (user == null) {
+            throw new ApiException(401, "Please sign in first.");
+        }
+        return user;
     }
 
     private static String bearerToken(HttpExchange exchange) {
@@ -394,7 +423,7 @@ public class WebServer {
         Map<String, Object> json = new LinkedHashMap<>();
         json.put("month", monthLabel(insights.forecastMonth()));
         json.put("units", forecast.predictedUnits());
-        json.put("cost", forecast.predictedCost());
+        json.put("cost", insights.forecastCost());
         json.put("rSquared", forecast.rSquaredPercent());
         json.put("slope", forecast.slopeTrendPerMonth());
         json.put("unit", insights.unitLabel());
@@ -481,19 +510,23 @@ public class WebServer {
         throw new ApiException(400, "A numeric '" + name + "' query parameter is required.");
     }
 
-    /** First (or last) position of needle in haystack at or after from, or -1. */
-    private static int indexOf(byte[] haystack, byte[] needle, int from, boolean last) {
+    /** Position of the first (or, if last is true, the last) occurrence of marker in data, or -1. */
+    private static int findMarker(byte[] data, String marker, boolean last) {
+        byte[] wanted = marker.getBytes(StandardCharsets.US_ASCII);
         int found = -1;
-        outer:
-        for (int i = from; i <= haystack.length - needle.length; i++) {
-            for (int j = 0; j < needle.length; j++) {
-                if (haystack[i + j] != needle[j]) {
-                    continue outer;
+        for (int i = 0; i <= data.length - wanted.length; i++) {
+            boolean matches = true;
+            for (int j = 0; j < wanted.length; j++) {
+                if (data[i + j] != wanted[j]) {
+                    matches = false;
+                    break;
                 }
             }
-            found = i;
-            if (!last) {
-                break;
+            if (matches) {
+                found = i;
+                if (!last) {
+                    break;
+                }
             }
         }
         return found;

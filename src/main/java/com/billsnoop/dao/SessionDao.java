@@ -6,7 +6,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.OptionalInt;
 
 /** JDBC access to login sessions. Only a hash of each session token is stored. */
 public class SessionDao {
@@ -27,15 +26,15 @@ public class SessionDao {
         }
     }
 
-    /** Returns the user a live (unexpired) session belongs to. */
-    public OptionalInt findUserId(String tokenHash) throws SQLException {
+    /** Returns the id of the user a live (unexpired) session belongs to, or null. */
+    public Integer findUserId(String tokenHash) throws SQLException {
         String sql = "SELECT user_id FROM sessions WHERE token_hash = ? AND expires_at > ?";
         try (Connection conn = DatabaseManager.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, tokenHash);
             ps.setLong(2, System.currentTimeMillis());
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? OptionalInt.of(rs.getInt(1)) : OptionalInt.empty();
+                return rs.next() ? rs.getInt(1) : null;
             }
         }
     }

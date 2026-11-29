@@ -10,7 +10,6 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.time.YearMonth;
-import java.util.Optional;
 
 /**
  * Prepares the demo experience: writes sample bill PDFs and loads six months of them into a
@@ -40,10 +39,11 @@ public final class DemoDataSeeder {
      */
     public static User seed(File sampleDir, YearMonth latestMonth, BillAuditService audits) throws Exception {
         UserDao userDao = new UserDao();
-        Optional<User> existing = userDao.findByEmail(DEMO_EMAIL);
-        // "!" is not a valid password hash, so nobody can sign in as the demo account.
-        User demo = existing.isPresent() ? existing.get()
-                : userDao.create("Demo Household", DEMO_EMAIL, "!", "742 Evergreen Terrace");
+        User demo = userDao.findByEmail(DEMO_EMAIL);
+        if (demo == null) {
+            // "!" is not a valid password hash, so nobody can sign in as the demo account.
+            demo = userDao.create("Demo Household", DEMO_EMAIL, "!", "742 Evergreen Terrace");
+        }
         boolean loadLedger = audits.ledger(demo.id()).isEmpty();
 
         for (int i = 0; i < DEMO_UNITS.length; i++) {
