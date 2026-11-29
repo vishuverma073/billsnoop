@@ -1,0 +1,10 @@
+target/
+*.db
+*.log
+logs/
+sessions/
+sample_bills/
+.idea/
+*.iml
+.DS_Store
+uploaded_bills/

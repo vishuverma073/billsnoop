@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BillSnoop — Utility Audit &amp; Forensic Intelligence</title>
+
+  <!-- Prevent Theme Flash -->
+  <script>
+    (function() {
+      const savedTheme = localStorage.getItem('billsnoop-theme');
+      if (savedTheme) {
+        document.documentElement.setAttribute('data-theme', savedTheme);
+      } else {
+        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-theme', prefersDark ? 'dark' : 'light');
+      }
+    })();
+  </script>
+
+  <!-- Tailwind CSS CDN for layout utilities -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Chart.js for data visualization -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <!-- Aesthetic Design System -->
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="min-h-screen flex flex-col md:flex-row antialiased">
+
+  <!-- Slide-out Menu Overlay Backdrop -->
+  <div id="sidebarOverlay" class="sidebar-overlay" onclick="toggleSidebar()"></div>
+
+  <!-- On-Demand Collapsible Sidebar Drawer Menu -->
+  <aside id="sidebarDrawer" class="sidebar-drawer">
+    <div class="space-y-6">
+      
+      <!-- Brand Header with Close Button -->
+      <div class="flex items-center justify-between">
+        <div class="flex items-center space-x-3">
+          <div class="w-9 h-9 rounded-xl flex items-center justify-center font-bold text-white shadow-md" style="background: var(--accent-primary)">
+            ⚡
+          </div>
+          <div>
+            <h1 class="text-base font-bold tracking-tight" style="color: var(--text-primary)">BillSnoop</h1>
+            <p class="text-[11px]" style="color: var(--text-tertiary)">Utility Audit Engine</p>
+          </div>
+        </div>
+        <button onclick="toggleSidebar()" class="w-8 h-8 rounded-lg flex items-center justify-center text-sm hover:bg-slate-500/10 transition" style="color: var(--text-secondary)">
+          ✕
+        </button>
+      </div>
+
+      <!-- Navigation Links -->
+      <nav class="space-y-1.5">
+        <button onclick="switchTab('dashboard'); toggleSidebar();" id="nav-dashboard" class="nav-tab-btn active">
+          <span>📊</span>
+          <span>Overview</span>
+        </button>
+
+        <button onclick="switchTab('upload'); toggleSidebar();" id="nav-upload" class="nav-tab-btn">
+          <span>📤</span>
+          <span>Upload Bill</span>
+        </button>
+
+        <button onclick="switchTab('ledger'); toggleSidebar();" id="nav-ledger" class="nav-tab-btn">
+          <span>📑</span>
+          <span>Audit Ledger</span>
+        </button>
+
+        <button onclick="switchTab('analytics'); toggleSidebar();" id="nav-analytics" class="nav-tab-btn">
+          <span>🧠</span>
+          <span>AI &amp; Forecast</span>
+        </button>
+
+        <button onclick="switchTab('dispute'); toggleSidebar();" id="nav-dispute" class="nav-tab-btn">
+          <span>⚖️</span>
+          <span>Legal Dispute</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- Theme Switcher & Status in Drawer -->
+    <div class="pt-6 space-y-3 border-t" style="border-color: var(--surface-border-subtle)">
+      <div class="flex items-center justify-between">
+        <span class="text-xs" style="color: var(--text-secondary)">Theme</span>
+        <button onclick="toggleTheme()" class="theme-switch-pill" id="themeBtn">
+          <span id="themeIcon">🌙</span>
+          <span id="themeText">Dark Mode</span>
+        </button>
+      </div>
+
+      <div class="flex items-center justify-between text-[11px]" style="color: var(--text-tertiary)">
+        <span>Core Status</span>
+        <span class="inline-flex items-center font-medium" style="color: var(--accent-success)">
+          <span class="w-1.5 h-1.5 rounded-full mr-1.5" style="background: var(--accent-success)"></span> Online
+        </span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Full-Width Content Viewport -->
+  <main class="flex-1 p-6 md:p-10 overflow-y-auto w-full max-w-7xl mx-auto">
+
+    <!-- Top Persistent Navigation Bar with Centered Brand Name -->
+    <header class="flex items-center justify-between pb-8 pt-2">
+      
+      <!-- Left side: Hamburger Button -->
+      <div class="flex items-center space-x-3 w-1/4">
+        <!-- Hamburger Menu Button to open sidebar on demand -->
+        <button onclick="toggleSidebar()" class="menu-toggle-btn" title="Open Navigation Menu" aria-label="Open Navigation Menu">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- CENTER: Persistent Unique & Professional Brand Name -->
+      <div class="flex flex-col items-center justify-center text-center flex-1">
+        <div onclick="switchTab('dashboard')" class="brand-center-header">
+          <span class="text-xl">⚡</span>
+          <span>BillSnoop</span>
+        </div>
+        <span class="brand-subtitle-tag hidden sm:block">Utility Audit &amp; Forensic Intelligence</span>
+      </div>
+
+      <!-- Right side: Theme Toggle, Auth Account & Sync -->
+      <div class="flex items-center justify-end space-x-2.5 w-1/3">
+        <!-- Top Theme Toggle -->
+        <button onclick="toggleTheme()" class="theme-switch-pill" id="topThemeBtn">
+          <span id="topThemeIcon">🌙</span>
+          <span id="topThemeText" class="hidden sm:inline text-xs">Dark</span>
+        </button>
+
+        <!-- Unauthenticated Button -->
+        <button id="authBtn" onclick="openAuthModal()" class="btn-primary text-xs py-1.5 px-3">
+          <span>👤</span>
+          <span id="authBtnText">Login / Register</span>
+        </button>
+
+        <!-- Authenticated User Profile Badge (hidden by default) -->
+        <div id="userProfileBadge" class="hidden flex items-center space-x-2">
+          <span class="text-xs font-semibold px-2.5 py-1 rounded-full border" style="background: var(--nav-active-bg); color: var(--accent-primary); border-color: var(--accent-primary)">
+            <span id="userNameDisplay">User</span>
+          </span>
+          <button onclick="logoutUser()" class="btn-secondary text-[11px] py-1 px-2 text-red-400" title="Sign Out">
+            Logout
+          </button>
+        </div>
+
+        <button onclick="fetchDashboardData()" class="btn-secondary text-xs py-1.5 px-2.5 hidden sm:inline-flex" title="Sync data">
+          🔄
+        </button>
+      </div>
+    </header>
+
+    <!-- Sub-header Breadcrumb / Current View Indicator -->
+    <div class="pb-6 border-b mb-6" style="border-color: var(--surface-border-subtle)">
+      <h2 id="page-title" class="text-xl font-bold tracking-tight" style="color: var(--text-primary)">
+        Executive Overview
+      </h2>
+      <p id="page-subtitle" class="text-xs mt-0.5" style="color: var(--text-secondary)">
+        Real-time summary of audited utility statements and tariff reconciliation
+      </p>
+    </div>
+
+    <!-- ==================================================================== -->
+    <!-- TAB 1: OVERVIEW DASHBOARD -->
+    <!-- ==================================================================== -->
+    <div id="tab-dashboard" class="tab-content active space-y-8">
+      
+      <!-- KPI Metric Cards Grid -->
+      <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        
+        <!-- Card 1 -->
+        <div class="aesthetic-card p-5 space-y-2">
+          <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-tertiary)">Audited Cycles</p>
+          <p id="kpi-total-bills" class="text-3xl font-bold" style="color: var(--text-primary)">6 Cycles</p>
+          <p class="text-[11px]" style="color: var(--accent-success)">● Ingested via Apache PDFBox</p>
+        </div>
+
+        <!-- Card 2 -->
+        <div class="aesthetic-card p-5 space-y-2" style="background: var(--accent-danger-bg); border-color: var(--accent-danger-border)">
+          <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--accent-danger)">Detected Overcharge</p>
+          <p id="kpi-overcharge" class="text-3xl font-extrabold" style="color: var(--accent-danger)">₹1,180.00</p>
+          <p class="text-[11px]" style="color: var(--accent-danger)">Slab-2 Tariff Misapplied</p>
+        </div>
+
+        <!-- Card 3 -->
+        <div class="aesthetic-card p-5 space-y-2">
+          <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-tertiary)">Latest Usage</p>
+          <p id="kpi-units" class="text-3xl font-bold" style="color: var(--text-primary)">412.0 kWh</p>
+          <p class="text-[11px]" style="color: var(--accent-warning)">▲ +22.4% abnormal surge</p>
+        </div>
+
+        <!-- Card 4 -->
+        <div class="aesthetic-card p-5 space-y-2">
+          <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-tertiary)">AI Forecast (Next Mo)</p>
+          <p id="kpi-forecast" class="text-3xl font-bold" style="color: var(--accent-primary)">₹3,480.00</p>
+          <p class="text-[11px]" style="color: var(--text-tertiary)">Confidence: 94.2% (Linear Reg.)</p>
+        </div>
+
+      </section>
+
+      <!-- Quick Action Cards -->
+      <section class="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div onclick="switchTab('upload')" class="aesthetic-card p-6 cursor-pointer hover:border-indigo-500 transition space-y-2">
+          <div class="text-2xl">📤</div>
+          <h3 class="font-bold text-sm" style="color: var(--text-primary)">Upload Your Own Bill</h3>
+          <p class="text-xs" style="color: var(--text-secondary)">Drag &amp; drop any electricity or water statement PDF for automated audit.</p>
+        </div>
+
+        <div onclick="switchTab('analytics')" class="aesthetic-card p-6 cursor-pointer hover:border-indigo-500 transition space-y-2">
+          <div class="text-2xl">🧠</div>
+          <h3 class="font-bold text-sm" style="color: var(--text-primary)">Run Machine Learning</h3>
+          <p class="text-xs" style="color: var(--text-secondary)">Inspect statistical Z-Scores, seasonal temperatures, and regression models.</p>
+        </div>
+
+        <div onclick="switchTab('dispute')" class="aesthetic-card p-6 cursor-pointer hover:border-indigo-500 transition space-y-2">
+          <div class="text-2xl">⚖️</div>
+          <h3 class="font-bold text-sm" style="color: var(--text-primary)">Export Formal Dispute</h3>
+          <p class="text-xs" style="color: var(--text-secondary)">Download printable legal notice citing state tariff commission slabs.</p>
+        </div>
+      </section>
+
+    </div>
+
+    <!-- ==================================================================== -->
+    <!-- TAB 2: UPLOAD USER PDF -->
+    <!-- ==================================================================== -->
+    <div id="tab-upload" class="tab-content space-y-6">
+      <div class="aesthetic-card p-8 max-w-2xl mx-auto space-y-6">
+        <div>
+          <h3 class="text-lg font-bold" style="color: var(--text-primary)">Upload Your Utility Bill PDF</h3>
+          <p class="text-xs mt-1" style="color: var(--text-secondary)">
+            Our Apache PDFBox engine will parse your statement, extract consumption metrics, and verify statutory tariff slabs.
+          </p>
+        </div>
+
+        <!-- Drag & Drop Zone -->
+        <div id="dropzone" class="dropzone-container" onclick="document.getElementById('fileInput').click()">
+          <input type="file" id="fileInput" accept="application/pdf" class="hidden" onchange="handleFileSelect(event)">
+          <div class="text-4xl mb-3">📄</div>
+          <p class="text-sm font-semibold" style="color: var(--text-primary)">Click to select a PDF or drag and drop</p>
+          <p class="text-xs mt-1" style="color: var(--text-tertiary)">Supports standard utility statements (.pdf)</p>
+        </div>
+
+        <div id="uploadStatus" class="hidden p-4 rounded-xl text-xs space-y-2"></div>
+
+        <div class="pt-2 flex items-center justify-between border-t" style="border-color: var(--surface-border-subtle)">
+          <span class="text-xs" style="color: var(--text-tertiary)">Don't have a bill right now?</span>
+          <button onclick="triggerSampleAudit()" class="btn-secondary text-xs">
+            📄 Audit Sample Bill Instead
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================================================================== -->
+    <!-- TAB 3: AUDIT LEDGER -->
+    <!-- ==================================================================== -->
+    <div id="tab-ledger" class="tab-content space-y-6">
+      <div class="aesthetic-card p-6 space-y-4">
+        <div>
+          <h3 class="text-base font-bold" style="color: var(--text-primary)">Statutory Reconciliation Ledger</h3>
+          <p class="text-xs mt-0.5" style="color: var(--text-secondary)">Line-by-line recalculation comparing provider invoices to statutory rate regulations.</p>
+        </div>
+
+        <div class="overflow-x-auto rounded-xl border" style="border-color: var(--surface-border)">
+          <table class="aesthetic-table">
+            <thead>
+              <tr>
+                <th>Billing Month</th>
+                <th>Account #</th>
+                <th>Utility</th>
+                <th>Units Consumed</th>
+                <th>Billed Amt</th>
+                <th>Legal Due</th>
+                <th>Overcharge Delta</th>
+                <th>Audit Status</th>
+              </tr>
+            </thead>
+            <tbody id="table-body">
+              <!-- Dynamically populated via app.js -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================================================================== -->
+    <!-- TAB 4: AI & MACHINE LEARNING ANALYTICS -->
+    <!-- ==================================================================== -->
+    <div id="tab-analytics" class="tab-content space-y-6">
+      
+      <!-- Chart Card -->
+      <div class="aesthetic-card p-6 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h3 class="text-base font-bold" style="color: var(--text-primary)">Consumption Baseline &amp; OLS Linear Regression</h3>
+            <p class="text-xs" style="color: var(--text-secondary)">Time-series trend with 1-month forward predictive forecast</p>
+          </div>
+          <button onclick="runMlDiagnosticsTab()" class="btn-primary text-xs">
+            🧠 Run Z-Score Diagnostics
+          </button>
+        </div>
+
+        <div class="h-72 w-full">
+          <canvas id="consumptionChart"></canvas>
+        </div>
+      </div>
+
+      <!-- ML Diagnostic Results Container -->
+      <div id="mlResultsContainer" class="aesthetic-card p-6 space-y-4">
+        <h4 class="text-sm font-bold" style="color: var(--text-primary)">Statistical Diagnostic Analysis</h4>
+        <div id="mlResultsContent" class="text-xs space-y-3" style="color: var(--text-secondary)">
+          Click "Run Z-Score Diagnostics" above to evaluate historical usage points against ambient weather baselines.
+        </div>
+      </div>
+
+    </div>
+
+    <!-- ==================================================================== -->
+    <!-- TAB 5: LEGAL DISPUTE NOTICE -->
+    <!-- ==================================================================== -->
+    <div id="tab-dispute" class="tab-content space-y-6">
+      <div class="aesthetic-card p-8 max-w-2xl mx-auto space-y-6">
+        <div>
+          <h3 class="text-lg font-bold" style="color: var(--text-primary)">Generate Statutory Dispute Notice</h3>
+          <p class="text-xs mt-1" style="color: var(--text-secondary)">
+            Exports a formal, printable legal document citing contested tariff slabs, calculation deltas, and statutory adjustment demands.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border space-y-2 text-xs" style="background: var(--surface-bg-subtle); border-color: var(--surface-border)">
+          <div class="flex justify-between">
+            <span style="color: var(--text-secondary)">Target Provider:</span>
+            <span class="font-semibold" style="color: var(--text-primary)">Metro Power &amp; Electric</span>
+          </div>
+          <div class="flex justify-between">
+            <span style="color: var(--text-secondary)">Contested Account:</span>
+            <span class="font-mono font-semibold" style="color: var(--text-primary)">#MP-8839210-A</span>
+          </div>
+          <div class="flex justify-between">
+            <span style="color: var(--text-secondary)">Contested Overcharge:</span>
+            <span class="font-bold text-sm" style="color: var(--accent-danger)">₹1,180.00</span>
+          </div>
+        </div>
+
+        <div class="flex justify-center">
+          <a href="/api/dispute-pdf" target="_blank" class="btn-primary py-3 px-6 text-sm">
+            <span>⚖️</span>
+            <span>Download Dispute Notice (PDF)</span>
+          </a>
+        </div>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- Login & Registration Modal Sheet -->
+  <div id="authModal" class="sidebar-overlay" onclick="closeAuthModal()">
+    <div class="aesthetic-card max-w-md w-full mx-auto my-16 p-6 space-y-5" onclick="event.stopPropagation()">
+      
+      <!-- Modal Header -->
+      <div class="flex items-center justify-between border-b pb-3" style="border-color: var(--surface-border-subtle)">
+        <div class="flex items-center space-x-2">
+          <div class="w-8 h-8 rounded-lg flex items-center justify-center font-bold text-white text-xs" style="background: var(--accent-primary)">
+            🔐
+          </div>
+          <div>
+            <h3 id="authModalTitle" class="font-bold text-sm" style="color: var(--text-primary)">Sign In to BillSnoop</h3>
+            <p class="text-[11px]" style="color: var(--text-tertiary)">Sync your audited statements across devices</p>
+          </div>
+        </div>
+        <button onclick="closeAuthModal()" class="w-7 h-7 rounded-lg flex items-center justify-center text-sm hover:bg-slate-500/10" style="color: var(--text-secondary)">
+          ✕
+        </button>
+      </div>
+
+      <!-- Auth Tabs: Login vs Register -->
+      <div class="flex rounded-lg p-1 border text-xs font-semibold" style="background: var(--surface-bg-subtle); border-color: var(--surface-border)">
+        <button id="authTabLogin" onclick="switchAuthTab('login')" class="flex-1 py-1.5 rounded-md transition" style="background: var(--accent-primary); color: #ffffff">
+          Sign In
+        </button>
+        <button id="authTabRegister" onclick="switchAuthTab('register')" class="flex-1 py-1.5 rounded-md transition" style="color: var(--text-secondary)">
+          Create Account
+        </button>
+      </div>
+
+      <!-- Auth Form -->
+      <form id="authForm" onsubmit="handleAuthSubmit(event)" class="space-y-3.5 text-xs">
+        
+        <!-- Name field (shown only in register) -->
+        <div id="authFieldGroup-name" class="hidden space-y-1">
+          <label class="font-medium" style="color: var(--text-secondary)">Full Name <span class="text-red-400">*</span></label>
+          <input type="text" id="authInput-name" minlength="2" maxlength="50" pattern="[a-zA-Z\s.'-]+" title="Please enter a valid name (letters only)" placeholder="e.g. John Doe" class="w-full px-3 py-2 rounded-lg border outline-none text-xs" style="background: var(--surface-bg-subtle); border-color: var(--surface-border); color: var(--text-primary)">
+          <p class="text-[10px]" style="color: var(--text-tertiary)">Must be at least 2 alphabetic characters</p>
+        </div>
+
+        <div class="space-y-1">
+          <label class="font-medium" style="color: var(--text-secondary)">Email Address <span class="text-red-400">*</span></label>
+          <input type="email" id="authInput-email" required placeholder="user@example.com" autocomplete="email" class="w-full px-3 py-2 rounded-lg border outline-none text-xs" style="background: var(--surface-bg-subtle); border-color: var(--surface-border); color: var(--text-primary)">
+        </div>
+
+        <div class="space-y-1">
+          <label class="font-medium" style="color: var(--text-secondary)">Password <span class="text-red-400">*</span></label>
+          <input type="password" id="authInput-password" required minlength="6" placeholder="At least 6 characters" autocomplete="current-password" class="w-full px-3 py-2 rounded-lg border outline-none text-xs" style="background: var(--surface-bg-subtle); border-color: var(--surface-border); color: var(--text-primary)">
+          <p class="text-[10px]" style="color: var(--text-tertiary)">Minimum 6 characters</p>
+        </div>
+
+        <!-- Address field (shown only in register) -->
+        <div id="authFieldGroup-address" class="hidden space-y-1">
+          <label class="font-medium" style="color: var(--text-secondary)">Service Address (Optional)</label>
+          <input type="text" id="authInput-address" maxlength="100" placeholder="e.g. 742 Evergreen Terrace" class="w-full px-3 py-2 rounded-lg border outline-none text-xs" style="background: var(--surface-bg-subtle); border-color: var(--surface-border); color: var(--text-primary)">
+        </div>
+
+        <!-- Error/Success Feedback Box -->
+        <div id="authFeedback" class="hidden p-2.5 rounded-lg text-[11px]"></div>
+
+        <button type="submit" id="authSubmitBtn" class="w-full btn-primary py-2.5 text-xs font-semibold">
+          Sign In
+        </button>
+      </form>
+
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
