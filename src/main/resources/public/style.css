@@ -1,7 +1,8 @@
 /* ==========================================================================
    BillSnoop design system
-   One accent colour, neutral surfaces, and three status colours with meaning:
-   red = overcharged, green = correct, amber = needs a look.
+   Navy brand colour with a dark navy sidebar and an amber accent, neutral surfaces,
+   and three status colours with meaning: red = overcharged, green = correct,
+   amber = needs a look.
    Every colour is a token, defined once for light and once for dark.
    ========================================================================== */
 
@@ -13,7 +14,7 @@
   --sidebar-w: 256px;
   --fast: 150ms ease;
 
-  --bg: #f4f6fa;
+  --bg: #f4f6f9;
   --surface: #ffffff;
   --surface-2: #f8fafc;
   --border: #e2e8f0;
@@ -22,10 +23,22 @@
   --text-2: #475569;
   --text-3: #64748b;
 
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
-  --primary-soft: #eff5ff;
+  --primary: #12406b;
+  --primary-hover: #0d3156;
+  --primary-soft: #e8f0f8;
   --on-primary: #ffffff;
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --on-accent: #ffffff;
+
+  --sidebar-bg: #0f2942;
+  --sidebar-border: #0f2942;
+  --sidebar-text: #c7d5e6;
+  --sidebar-muted: #93a9c4;
+  --sidebar-strong: #ffffff;
+  --sidebar-hover: rgba(255, 255, 255, 0.08);
+  --sidebar-active: rgba(255, 255, 255, 0.15);
+  --sidebar-line: rgba(255, 255, 255, 0.14);
 
   --danger: #c81e1e;
   --danger-soft: #fef2f2;
@@ -37,9 +50,9 @@
   --warning-soft: #fffbeb;
   --warning-border: #fde68a;
 
-  --chart-actual: #3b82f6;
+  --chart-actual: #1d5a96;
   --chart-anomaly: #ef4444;
-  --chart-forecast: #10b981;
+  --chart-forecast: #d97706;
 
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
   --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07);
@@ -57,10 +70,16 @@
   --text-2: #cbd5e1;
   --text-3: #94a3b8;
 
-  --primary: #60a5fa;
-  --primary-hover: #93c5fd;
-  --primary-soft: rgba(96, 165, 250, 0.13);
+  --primary: #7fb2e5;
+  --primary-hover: #a5cbf0;
+  --primary-soft: rgba(127, 178, 229, 0.13);
   --on-primary: #0a101d;
+  --accent: #f59e0b;
+  --accent-hover: #fbbf24;
+  --on-accent: #0a101d;
+
+  --sidebar-bg: #0b1a2c;
+  --sidebar-border: #1b2c44;
 
   --danger: #f87171;
   --danger-soft: rgba(248, 113, 113, 0.11);
@@ -72,9 +91,9 @@
   --warning-soft: rgba(251, 191, 36, 0.11);
   --warning-border: rgba(251, 191, 36, 0.32);
 
-  --chart-actual: #60a5fa;
+  --chart-actual: #5b9bd5;
   --chart-anomaly: #f87171;
-  --chart-forecast: #34d399;
+  --chart-forecast: #fbbf24;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.3);
@@ -121,38 +140,45 @@ main { padding: 8px 32px 48px; width: 100%; min-width: 0; max-width: 1280px; mar
   width: var(--sidebar-w);
   display: flex; flex-direction: column; gap: 20px;
   padding: 20px 14px 16px;
-  background: var(--surface);
-  border-right: 1px solid var(--border);
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--sidebar-border);
+  color: var(--sidebar-text);
 }
+.sidebar :focus-visible { outline-color: #ffffff; }
+.sidebar .icon-btn { color: var(--sidebar-text); }
+.sidebar .icon-btn:hover { background: var(--sidebar-hover); color: var(--sidebar-strong); }
+.sidebar .btn-primary { background: var(--accent); color: var(--on-accent); }
+.sidebar .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
 .brand { display: flex; align-items: center; gap: 11px; padding: 2px 8px 0; }
-.brand-mark { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; color: #fff; background: linear-gradient(140deg, #2563eb, #1e40af); box-shadow: 0 6px 14px rgba(37, 99, 235, 0.32); }
+.brand-mark { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; color: #fff; background: linear-gradient(140deg, #f59e0b, #d97706); box-shadow: 0 6px 14px rgba(217, 119, 6, 0.35); }
 .brand-mark .icon { width: 19px; height: 19px; }
-.brand-name { display: block; font-size: 17px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }
-.brand-sub { display: block; font-size: 12px; color: var(--text-3); }
+.brand-name { display: block; font-size: 17px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; color: var(--sidebar-strong); }
+.brand-sub { display: block; font-size: 12px; color: var(--sidebar-muted); }
 .icon-btn.sidebar-close { display: none; margin-left: auto; }
 
 .nav { display: flex; flex-direction: column; gap: 3px; flex: 1; }
-.nav-label { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3); padding: 0 10px 6px; }
+.nav-label { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--sidebar-muted); padding: 0 10px 6px; }
 .nav-item {
   display: flex; align-items: center; gap: 11px;
   width: 100%; min-height: 42px; padding: 9px 10px;
   border: 0; border-radius: var(--radius-sm); background: none;
-  color: var(--text-2); font-size: 14.5px; font-weight: 500; text-align: left;
+  color: var(--sidebar-text); font-size: 14.5px; font-weight: 500; text-align: left;
   transition: background var(--fast), color var(--fast);
 }
-.nav-item:hover { background: var(--surface-2); color: var(--text); }
-.nav-item[aria-current="page"] { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
-.nav-count { margin-left: auto; min-width: 22px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: 11.5px; font-weight: 600; text-align: center; color: var(--text-2); }
+.nav-item:hover { background: var(--sidebar-hover); color: var(--sidebar-strong); }
+.nav-item[aria-current="page"] { background: var(--sidebar-active); color: var(--sidebar-strong); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+[data-theme="dark"] .nav-item[aria-current="page"] { box-shadow: inset 3px 0 0 var(--accent); }
+.nav-count { margin-left: auto; min-width: 22px; padding: 1px 7px; border-radius: 999px; background: var(--sidebar-hover); font-size: 11.5px; font-weight: 600; text-align: center; color: var(--sidebar-strong); }
 .nav-count:empty { display: none; }
-.nav-count-danger { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger); }
+.nav-count-danger { background: var(--accent); color: var(--on-accent); }
 
-.sidebar-foot { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--border); }
-.account { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
-.avatar { width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--primary); color: var(--on-primary); font-size: 13px; font-weight: 700; }
+.sidebar-foot { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--sidebar-line); }
+.account { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid var(--sidebar-line); border-radius: var(--radius-sm); background: var(--sidebar-hover); }
+.avatar { width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); font-size: 13px; font-weight: 700; }
 .account-text { min-width: 0; flex: 1; }
 .account-name, .account-mail { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.account-name { font-size: 13.5px; font-weight: 600; }
-.account-mail { font-size: 12px; color: var(--text-3); }
+.account-name { font-size: 13.5px; font-weight: 600; color: var(--sidebar-strong); }
+.account-mail { font-size: 12px; color: var(--sidebar-muted); }
 .scrim { display: none; }
 
 /* ---------- Top bar ---------- */
